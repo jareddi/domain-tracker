@@ -83,11 +83,12 @@ def get_contour_properties(contour):
     properties['aspect_ratio'] = max(w_tilt, h_tilt) / min(w_tilt, h_tilt)
     return properties
 
-def get_domain_properties(layers,shape):
+def get_domain_properties(layers,shape,aspect_ratio):
     """
     Takes a 3D domain and returns properties
     """
     properties = {}
+    properties['aspect_ratio'] = aspect_ratio
     properties['volume'] = 0
     properties['volume_dilated'] = 0
     properties['surface_area'] = 0
@@ -151,4 +152,5 @@ def get_domain_properties(layers,shape):
         orient_xs_avg = np.average(orient_xs,weights=weights)
         orient_ys_avg = np.average(orient_ys,weights=weights)
         properties['orientation'] = np.arctan2(orient_ys_avg, orient_xs_avg)/2
+    
     return properties
