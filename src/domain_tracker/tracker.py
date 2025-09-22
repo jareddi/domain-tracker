@@ -125,11 +125,6 @@ class DomainChron:
         self.tags = []
         self.type = []
         self.is_stripe = []
-        """
-        self.proj = {}
-        for key, value in domain.proj.items():
-            self.proj[key] = [value]
-        """
         self.core = [domain.core]
         self.shell = [domain.shell]
         self.mask = [domain.mask]
@@ -148,10 +143,6 @@ class DomainChron:
     def add_domain(self, domain):
         self.child_ids.extend(domain.child_ids)
         self.frames.append(domain.frame)
-        """
-        for key, value in domain.proj.items():
-            self.proj[key].append(value)
-        """
         self.core.append(domain.core)
         self.shell.append(domain.shell)
         self.mask.append(domain.mask)
@@ -338,7 +329,7 @@ def find_domains_frame(data, frame_idx, dil_dist=100, dil_mz_thresh=-0.5, polari
         domain.pack_masks()
     print(f"Found {len(domains)} domains and {n_bls} Bloch lines")
 
-    return domains
+    return domains, gamma
 
 def find_domains(fnames, start_stop = None, energy=True, dil_dist=100, dil_mz_thresh=-0.5, debug=False):
     frames = {}
@@ -365,8 +356,8 @@ def find_domains(fnames, start_stop = None, energy=True, dil_dist=100, dil_mz_th
         # Handle magnetization processing
         print('Finding domains and Bloch lines...')
         m_file = m_index_map[idx]
-        domains = find_domains_frame(m_file, idx, dil_dist=dil_dist, dil_mz_thresh=dil_mz_thresh, debug=debug)
-        frame = {'domains': domains}
+        domains, gamma = find_domains_frame(m_file, idx, dil_dist=dil_dist, dil_mz_thresh=dil_mz_thresh, debug=debug)
+        frame = {'domains': domains, 'gamma': gamma}
         frames[idx] = frame
 
         # Handle energetics processing
