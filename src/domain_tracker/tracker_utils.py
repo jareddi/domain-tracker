@@ -3,7 +3,7 @@ import os
 import re
 import numpy as np
 import ovf2io as ovf
-import cv2 as cv
+import cv2 as cv # type: ignore
 from collections import Counter, defaultdict, deque
 
 """

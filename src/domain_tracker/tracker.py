@@ -60,13 +60,9 @@ class Domain:
         self.energy[energy_label+'_core'] = sum(energy[core])
         self.energy[energy_label+'_dw'] = sum(energy[shell])
         self.energy[energy_label] = sum(energy[mask])
-        self.energy[energy_label+'_core_z'] = []
-        self.energy[energy_label+'_dw_z'] = []
-        self.energy[energy_label+'_z'] = []
-        for z in np.arange(self.shape[2]):
-            self.energy[energy_label+'_core_z'].append(sum(energy[core[:,:,z]]))
-            self.energy[energy_label+'_dw_z'].append(sum(energy[shell[:,:,z]]))
-            self.energy[energy_label+'_z'].append(sum(energy[mask[:,:,z]]))
+        self.energy[energy_label+'_core_z'] = (energy * core).sum(axis=(0, 1))
+        self.energy[energy_label+'_dw_z'] = (energy * shell).sum(axis=(0, 1))
+        self.energy[energy_label+'_z'] = (energy * mask).sum(axis=(0, 1))
 
     def group_bps(self):
         self.bls = find_bls(self.bps, distance_threshold=-1)
