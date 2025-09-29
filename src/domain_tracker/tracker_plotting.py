@@ -168,8 +168,8 @@ def spherical_camera_pos(radius, elevation_deg, azimuth_deg, focal_point):
     pos = np.array([x, y, z]) + focal_point
     return pos.tolist(), focal_point.tolist(), [0, 0, 1]  # camera_position tuple
 
-def pyvista_generate_movie(frames, filename, framerate, radius=640, elevation=30, azimuth=-60, window_size=(720,720)):
-    plotter = pv.Plotter(window_size=window_size, off_screen=False)
+def pyvista_generate_movie(frames, filename, framerate, radius=640, elevation=30, azimuth=-60, window_size=(720,720), off_screen=True):
+    plotter = pv.Plotter(window_size=window_size, off_screen=off_screen)
     plotter.open_movie(filename, framerate=framerate)
 
     # Precompute camera position
