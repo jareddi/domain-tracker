@@ -88,7 +88,7 @@ def pyvista_draw_frame(plotter,domains,gamma,label_domains=True,font='arial',fon
     domain_id = []
     for key in domains.keys():
         if isinstance(key,int):
-            mask |= domains[key].unpack_mask()
+            mask |= domains[key].unpack_mask(shell=True)
             bps += domains[key].bps
             coms.append(domains[key].properties['center'])
             domain_id.append(str(domains[key].global_id))
@@ -97,7 +97,7 @@ def pyvista_draw_frame(plotter,domains,gamma,label_domains=True,font='arial',fon
     coms[:,1] = coms[:,1] % domains[0].shape[1]
 
     # Convert to float for scalar field
-    mask = np.transpose(mask,(2,0,1))
+    mask = np.transpose(mask,(2,1,0))
     scalars = mask.astype(float)
 
     # create flattened angles array
