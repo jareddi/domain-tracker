@@ -67,37 +67,41 @@ def plot_domains_z(domains_z, image_shape, color='lime',properties=True):
         print(f"Aspect Ratio: {domains_z[key]['properties']['aspect_ratio']:.2f}")
         print(f"Orientation: {np.rad2deg(domains_z[key]['properties']['orientation']):.2f}°")
         """
-        for contour in domains_z[key]['contours']:
-            contour = contour.squeeze()
-            if contour.ndim == 2:  # safeguard for contours with more than one point
-                plt.plot(contour[:, 0], contour[:, 1], color=color)
+        contour = domains_z[key]['contours']
+        contour = contour.squeeze()
+        if contour.ndim == 2:  # safeguard for contours with more than one point
+            plt.plot(contour[:, 0], contour[:, 1], color=color)
         if properties:
             plt.text(domains_z[key]['properties']['center'][0]%image_shape[0],domains_z[key]['properties']['center'][1]%image_shape[1], f"{key}", fontsize=12, color='white', ha='center', va='center')
     plt.gca().invert_yaxis()  # OpenCV uses (0,0) top-left; matplotlib uses bottom-left
     plt.title(f"Contours")
 
-def pyvista_draw_frame(plotter,domains,gamma,label_domains=True,font='arial',fontsize=10):
+def pyvista_draw_frame(plotter,domains,gamma,domain_to_track=None,label_domains=True,font='arial',fontsize=10):
     theme = pv.themes.DocumentProTheme()
     theme.font.family = font
     theme.font.size = fontsize
     plotter.theme = theme
 
-    mask = np.zeros(domains[0].shape).astype(bool)
+    shape = domains[0].shape
+    mask = np.zeros(shape).astype(bool)
     bps = []
     coms = []
     domain_id = []
+    key_to_track = None
     for key in domains.keys():
         if isinstance(key,int):
-            mask |= domains[key].unpack_mask(shell=True)
+            mask |= domains[key].unpack_mask(core=True)
             bps += domains[key].bps
             coms.append(domains[key].properties['center'])
             domain_id.append(str(domains[key].global_id))
+            if domains[key].global_id == domain_to_track:
+                key_to_track = key
     coms = np.array(coms)
     coms[:,0] = coms[:,0] % domains[0].shape[0]
     coms[:,1] = coms[:,1] % domains[0].shape[1]
 
     # Convert to float for scalar field
-    mask = np.transpose(mask,(2,1,0))
+    mask = np.transpose(mask,(2,0,1))
     scalars = mask.astype(float)
 
     # create flattened angles array
@@ -157,6 +161,11 @@ def pyvista_draw_frame(plotter,domains,gamma,label_domains=True,font='arial',fon
     # Add title text
     plotter.add_text("Domain Shell (Mz = 0) Helicities", position='upper_edge', font=font, font_size=fontsize)
 
+    if domain_to_track:
+        return np.append(coms[key_to_track,:2],(shape[2]/2))
+    else:
+        return np.array(shape) / 2
+
 def spherical_camera_pos(radius, elevation_deg, azimuth_deg, focal_point):
     elevation_rad = np.radians(elevation_deg)
     azimuth_rad = np.radians(azimuth_deg)
@@ -168,27 +177,88 @@ def spherical_camera_pos(radius, elevation_deg, azimuth_deg, focal_point):
     pos = np.array([x, y, z]) + focal_point
     return pos.tolist(), focal_point.tolist(), [0, 0, 1]  # camera_position tuple
 
-def pyvista_generate_movie(frames, filename, framerate, radius=640, elevation=30, azimuth=-60, window_size=(720,720), off_screen=True):
+def filter_frames(frames, domain_to_track=None, frame_buffer=[0,0]):
+    # find frames to iterate over
+    filtered_frames = []
+    com0 = np.array(frames[0]['domains'][0].shape)/2
+    com1 = np.array(frames[0]['domains'][0].shape)/2
+    frame_items = list(frames.items())  # keeps order and allows indexing
+    
+    if domain_to_track:
+        print(f"Identifying frames with domain {domain_to_track}...")
+        first_index = None
+        last_index = None
+
+        # Step 1: find first and last frames where the domain appears
+        for i, (frame_idx, f) in enumerate(frame_items):
+            for d in f['domains'].values():
+                if d.global_id == domain_to_track:
+                    if first_index is None:
+                        first_index = i
+                        com0[:2] = d.properties['center'][:2]
+                    last_index = i
+                    com1[:2] = d.properties['center'][:2]
+                    break  # no need to check more domains in this frame
+
+        # Step 2: include buffers
+        if first_index is not None:
+            start = max(0, first_index - frame_buffer[0])
+            end = min(len(frame_items), last_index + frame_buffer[1] + 1)
+            filtered_frames = [f for _, f in frame_items[start:end]]
+            print(
+                f"Domain {domain_to_track} found from frame {first_index} "
+                f"to {last_index} (including buffer: {start}–{end - 1})."
+            )
+        else:
+            first_index = 0
+            print(f"Domain {domain_to_track} not found in any frame.")
+        if last_index is None:
+            last_index = len(frames)
+    else:
+        first_index = 0
+        last_index = len(frames)
+        start = max(0,-frame_buffer[0])
+        end = min(len(frame_items),len(frame_items)+frame_buffer[1])
+        filtered_frames = [f for _, f in frame_items[start:end]]
+
+    print("Done filtering frames.")
+    steps_to_go = len(filtered_frames)
+    print(f"Processing {steps_to_go} frames...")
+
+    return filtered_frames, first_index, com0, last_index, com1, steps_to_go
+
+def pyvista_generate_movie(frames, filename, framerate, domain_to_track=None, frame_buffer = [0,0], zoom=1, elevation=30, azimuth=-60, window_size=(720,720), off_screen=True):
     plotter = pv.Plotter(window_size=window_size, off_screen=off_screen)
     plotter.open_movie(filename, framerate=framerate)
 
     # Precompute camera position
-    camera = pv.Camera()
-    camera.enable_parallel_projection()
     shape = np.array(frames[0]['domains'][0].shape, dtype=np.float32)
     radius = np.sqrt(np.sum(shape**2))
-    focal_point = np.array(shape) / 2
-    camera.position, camera.focal_point, camera.up = spherical_camera_pos(radius, elevation, azimuth, focal_point)
-    camera.parallel_scale = max(shape)/2
+    camera = pv.Camera()
+    camera.enable_parallel_projection()
+    camera.parallel_scale = max(shape)/(2*zoom)
     camera.clipping_range = (0, 3000)
-    plotter.camera = camera
 
-    steps_to_go = len(frames)
-    for i, frame in enumerate(frames.values()):
+    filtered_frames, first_index, com0, last_index, com1, steps_to_go = filter_frames(frames, domain_to_track, frame_buffer)
+
+    # iterate over frames
+    for i, frame in enumerate(filtered_frames):
+        absolute_index = i + (first_index - frame_buffer[0])
         print(f"Progress: {100 * i // steps_to_go:.0f}%")
         plotter.clear()  # removes previous frame's actors
-        pyvista_draw_frame(plotter, frame['domains'], frame['gamma'])
-        #plotter.camera = camera
+        if absolute_index < first_index:
+            # buffered frame before domain exists
+            _ = pyvista_draw_frame(plotter, frame['domains'], frame['gamma'])
+            focal_point = com0
+        elif absolute_index > last_index:
+            # buffered frame after domain exists
+            _ = pyvista_draw_frame(plotter, frame['domains'], frame['gamma'])
+            focal_point = com1
+        else:
+            # frame where domain actually exists
+            focal_point = pyvista_draw_frame(plotter, frame['domains'], frame['gamma'],domain_to_track=domain_to_track)
+        camera.position, camera.focal_point, camera.up = spherical_camera_pos(radius, elevation, azimuth, focal_point)
+        plotter.camera = camera
         plotter.write_frame()
     print(f"Progress: 100%")
 

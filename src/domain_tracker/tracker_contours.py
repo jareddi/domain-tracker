@@ -232,7 +232,7 @@ def process_segments_from_contours(contours, shared_indices, image_shape):
 
 def process_contours(mz,layer,image_shape,theta_arr=None,gamma_arr=None,dil_dist=100,dil_mz_thresh=-0.5,polarity=1,debug=False):
     """
-    Creates a dictionary of domains using mz. This version stores minimal information for storage and processing efficiency.
+    Creates a dictionary of domains using mz.
     """
     contours, _ = find_contours(polarity*mz, layer=layer)
     groups, groups_shared_indices = find_contour_networks(contours, image_shape)
@@ -261,6 +261,28 @@ def process_contours(mz,layer,image_shape,theta_arr=None,gamma_arr=None,dil_dist
     # dilate core mask for assigning empty space to domains
     if layer != None:
         dilate_domain_pbc(domains_z, polarity*mz[:,:,layer], max_dist=dil_dist, mz_thresh=dil_mz_thresh)
+    
+    if layer != None and debug:
+        print(f"Layer {layer}: {len(groups)} domains, {n_bps} bloch points")
+    return domains_z
+
+def process_contours_lite(mz,layer,image_shape,polarity=1,debug=False):
+    """
+    Creates a dictionary of domains using mz. This version stores minimal information for storage and processing efficiency.
+    """
+    contours, _ = find_contours(polarity*mz, layer=layer)
+    groups, groups_shared_indices = find_contour_networks(contours, image_shape)
+    domains_z = {}
+    n_bps = 0
+    for g,group in enumerate(groups):
+        domains_z[g] = {}
+        segments = process_segments_from_contours(group,groups_shared_indices[g],image_shape)
+        if len(group) > 1:
+            contour = remove_duplicate_points(np.concatenate(segments, axis=0))
+        else:
+            contour = group[0]
+        domains_z[g]['contours'] = contour
+        domains_z[g]['properties'] = get_contour_properties(contour)
     
     if layer != None and debug:
         print(f"Layer {layer}: {len(groups)} domains, {n_bps} bloch points")
