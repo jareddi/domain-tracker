@@ -56,8 +56,9 @@ def angle_to_hsv_colorwheel(res=512):
     
     return rgb
 
-def plot_domains_z(domains_z, image_shape, color='lime',properties=True):
-    plt.imshow(np.zeros(image_shape), cmap='gray')  # blank canvas
+def plot_domains_z(domains_z, image_shape, color='lime',properties=True,size=0.5,figsize=(6,6)):
+    fig, ax = plt.subplots(1,1,figsize=figsize)
+    ax.imshow(np.zeros(image_shape), cmap='gray')  # blank canvas
     for key in domains_z.keys():
         """
         print(f"Domain {key}")
@@ -70,11 +71,13 @@ def plot_domains_z(domains_z, image_shape, color='lime',properties=True):
         contour = domains_z[key]['contours']
         contour = contour.squeeze()
         if contour.ndim == 2:  # safeguard for contours with more than one point
-            plt.plot(contour[:, 0], contour[:, 1], color=color)
+            ax.scatter(contour[:, 0]%image_shape[0], contour[:, 1]%image_shape[1], 
+                        color=color, marker="s", s=size)
         if properties:
-            plt.text(domains_z[key]['properties']['center'][0]%image_shape[0],domains_z[key]['properties']['center'][1]%image_shape[1], f"{key}", fontsize=12, color='white', ha='center', va='center')
+            ax.text(domains_z[key]['properties']['center'][0]%image_shape[0],domains_z[key]['properties']['center'][1]%image_shape[1], f"{key}", fontsize=12, color='white', ha='center', va='center')
     plt.gca().invert_yaxis()  # OpenCV uses (0,0) top-left; matplotlib uses bottom-left
     plt.title(f"Contours")
+    return fig, ax
 
 def pyvista_draw_frame(plotter,domains,gamma,domain_to_track=None,label_domains=True,font='arial',fontsize=10):
     theme = pv.themes.DocumentProTheme()

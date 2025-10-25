@@ -281,6 +281,7 @@ def process_contours_lite(mz,layer,image_shape,polarity=1,debug=False):
             contour = remove_duplicate_points(np.concatenate(segments, axis=0))
         else:
             contour = group[0]
+        domains_z[g]['segments'] = segments
         domains_z[g]['contours'] = contour
         domains_z[g]['properties'] = get_contour_properties(contour)
     
