@@ -230,7 +230,8 @@ def process_segments_from_contours(contours, shared_indices, image_shape):
 %%%%%%%%%%%%%%%%%%%%%%%
 """
 
-def process_contours(mz,layer,image_shape,theta_arr=None,gamma_arr=None,dil_dist=100,dil_mz_thresh=-0.5,polarity=1,debug=False):
+def process_contours(mz, layer, image_shape, voxel, theta_arr=None, gamma_arr=None, rho_arr=None,
+                     dil_dist=100, dil_mz_thresh=-0.5, polarity=1, debug=False):
     """
     Creates a dictionary of domains using mz.
     """
@@ -253,10 +254,12 @@ def process_contours(mz,layer,image_shape,theta_arr=None,gamma_arr=None,dil_dist
             contour = group[0]
         domains_z[g]['core'] = contours_mask(group,image_shape)
         domains_z[g]['shell'] = contours_mask(wrap_contours(segments,image_shape),image_shape,closed=False)
-        domains_z[g]['properties'] = get_contour_properties(contour)
+        domains_z[g]['properties'] = get_contour_properties(contour, voxel)
         if layer != None:
             domains_z[g]['gammas'] = get_values_along_contour(gamma_arr, contour, layer)
             domains_z[g]['w'] = winding_number(get_values_along_contour(theta_arr, contour, layer))
+            domains_z[g]['rho_dw'] = get_values_along_contour(rho_arr, contour, layer)
+            domains_z[g]['rho'] = np.sum(rho_arr*domains_z[g]['core'])
 
     # dilate core mask for assigning empty space to domains
     if layer != None:
@@ -266,7 +269,7 @@ def process_contours(mz,layer,image_shape,theta_arr=None,gamma_arr=None,dil_dist
         print(f"Layer {layer}: {len(groups)} domains, {n_bps} bloch points")
     return domains_z
 
-def process_contours_lite(mz,layer,image_shape,polarity=1,debug=False):
+def process_contours_lite(mz,layer,image_shape, voxel,polarity=1,debug=False):
     """
     Creates a dictionary of domains using mz. This version stores minimal information for storage and processing efficiency.
     """
@@ -283,7 +286,7 @@ def process_contours_lite(mz,layer,image_shape,polarity=1,debug=False):
             contour = group[0]
         domains_z[g]['segments'] = segments
         domains_z[g]['contours'] = contour
-        domains_z[g]['properties'] = get_contour_properties(contour)
+        domains_z[g]['properties'] = get_contour_properties(contour, voxel)
     
     if layer != None and debug:
         print(f"Layer {layer}: {len(groups)} domains, {n_bps} bloch points")

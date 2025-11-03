@@ -1,7 +1,7 @@
 from .tracker_utils import *
 from scipy.ndimage import distance_transform_edt
 
-def dilate_domain_pbc(domains_z, mz, max_dist = None, mz_thresh = None):
+def dilate_domain_pbc(domains_z, mz, voxel, max_dist = None, mz_thresh = None):
     """
     Updates domains_z in-place by adding a new 'mask' key to each entry.
     The new 'mask' is a dilated, non-overlapping, PBC-aware version of the 'core' mask.
@@ -17,6 +17,8 @@ def dilate_domain_pbc(domains_z, mz, max_dist = None, mz_thresh = None):
         max_dist = np.inf
     if not mz_thresh:
         mz_thresh = -0.5
+
+    dx,dy,dz = voxel
 
     keys = list(domains_z.keys())
     h, w = next(iter(domains_z.values()))['core'].shape
@@ -47,4 +49,4 @@ def dilate_domain_pbc(domains_z, mz, max_dist = None, mz_thresh = None):
     for i, key in enumerate(keys, start=1):
         domains_z[key]['mask'] = ((final_labels == i) & (mz > mz_thresh))
         area_dilation = domains_z[key]['mask'].sum()
-        domains_z[key]['properties']['area_dilated'] = area_dilation
+        domains_z[key]['properties']['area_dilated'] = dx*dy*area_dilation

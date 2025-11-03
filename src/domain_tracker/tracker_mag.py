@@ -18,7 +18,15 @@ def periodic_gradient(arr, spacing=1.0, axes=(0, 1, 2), periodic_axes=(0, 1)):
         grads.append(grad)
     return grads
 
-def find_theta_gamma(mx, my, mz, degrees=False):
+def magnetic_charge_density_z(Mx, My, Mz, voxel):
+    dx, dy, dz = voxel
+    dMx_dx = np.gradient(Mx, dx, axis=0)
+    dMy_dy = np.gradient(My, dy, axis=1)
+    dMz_dz = np.gradient(Mz, dz, axis=2)
+    rho = -(dMx_dx + dMy_dy + dMz_dz)
+    return rho  # units: A/m²
+
+def find_theta_gamma_rho(mx, my, mz, voxel, degrees=False):
     """
     Computes:
       - the in-plane magnetization angle (mx, my)
@@ -36,13 +44,16 @@ def find_theta_gamma(mx, my, mz, degrees=False):
     # Angle difference, wrapped to (-pi, pi)
     gamma = (theta - theta_wall + np.pi) % (2 * np.pi) - np.pi
 
+    # find magnetic_charge_density
+    rho = magnetic_charge_density_z(mx, my, mz, voxel)
+
     if degrees:
         theta = np.degrees(theta)
         gamma = np.degrees(gamma)
 
-    return theta, gamma
+    return theta, gamma, rho
 
-def winding_number(thetas,):
+def winding_number(thetas):
     """
     Calculate winding number from in-plane magnetization angles along a closed contour.
     """
@@ -107,8 +118,7 @@ def detect_chirality_swaps(gammas, angle_threshold=np.pi/3):
     # Precompute signs and differences
     signs = np.sign(gammas)
     sign_change = signs[:-1] != signs[1:]
-    angle_diff = np.abs(gammas[1:] - gammas[:-1])
-    flip_type = np.where(angle_diff > np.pi, 'in', 'out')
+    flip_type = np.where(np.abs(gammas) > np.pi/2, 'in', 'out')
 
     # Precompute transition zone masks
     pi_flip_zone = (gammas > (np.pi - angle_threshold)) | (gammas < (-np.pi + angle_threshold))
@@ -121,8 +131,7 @@ def detect_chirality_swaps(gammas, angle_threshold=np.pi/3):
 
     for idx in flip_indices:
         center = idx
-        flip_kind = flip_type[idx - 1]
-        if flip_kind == 'in':
+        if flip_type[idx] == 'in':
             zone = pi_flip_zone
         else:
             zone = zero_flip_zone
@@ -134,7 +143,7 @@ def detect_chirality_swaps(gammas, angle_threshold=np.pi/3):
         while r < N - 1 and zone[r]:
             r += 1
         width = r - l
-        swaps.append((center, width, flip_kind))
+        swaps.append((center, width, flip_type[idx]))
 
     return discard_false_swaps(swaps)
 

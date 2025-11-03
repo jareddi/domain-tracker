@@ -60,15 +60,16 @@ def compute_orientation(xs, ys, masses=None):
 
     return centroid, angle
 
-def get_contour_properties(contour):
+def get_contour_properties(contour, voxel):
     """
     Takes a stitched domain and returns contour properties 
     """
+    dx, dy, _ = voxel
     properties = {}
     M = cv.moments(contour)
     if M['m00'] == 0:
-        properties['center']= [np.mean(contour[:, 0, 0], axis=0),
-                               np.mean(contour[:, 0, 1], axis=0)]
+        properties['center']= [dx*np.mean(contour[:, 0, 0], axis=0),
+                               dy*np.mean(contour[:, 0, 1], axis=0)]
         properties['orientation'] = 0
         properties['area'] = 0
         properties['perimeter'] = 0
@@ -76,17 +77,18 @@ def get_contour_properties(contour):
         return properties
 
     (_, (w_tilt, h_tilt), _) = cv.minAreaRect(contour)
-    properties['center'] = [M['m10']/M['m00'],M['m01']/M['m00']]
+    properties['center'] = [dx*M['m10']/M['m00'],dy*M['m01']/M['m00']]
     properties['orientation'] = (1/2)*np.arctan2(2*M['mu11'],(M['mu20']-M['mu02']))
-    properties['area'] = M['m00']
-    properties['perimeter'] = cv.arcLength(contour,True)
+    properties['area'] = dx*dy*M['m00']
+    properties['perimeter'] = np.sqrt(dx*dy)*cv.arcLength(contour,True)
     properties['aspect_ratio'] = max(w_tilt, h_tilt) / min(w_tilt, h_tilt)
     return properties
 
-def get_domain_properties(layers,shape,aspect_ratio):
+def get_domain_properties(layers,shape,aspect_ratio,voxel):
     """
     Takes a 3D domain and returns properties
     """
+    _, _, dz = voxel
     properties = {}
     properties['aspect_ratio'] = aspect_ratio
     properties['volume'] = 0
@@ -104,9 +106,9 @@ def get_domain_properties(layers,shape,aspect_ratio):
         center_zs.append(layer)
         if len(domain_z.keys()) == 1:
             subdomain = next(iter(domain_z.values()))
-            properties['volume'] += subdomain['properties']['area']
-            properties['volume_dilated'] += subdomain['properties']['area_dilated']
-            properties['surface_area'] += subdomain['properties']['perimeter']
+            properties['volume'] += dz*subdomain['properties']['area']
+            properties['volume_dilated'] += dz*subdomain['properties']['area_dilated']
+            properties['surface_area'] += dz*subdomain['properties']['perimeter']
 
             weights.append(subdomain['properties']['area'])
             center_xs.append(subdomain['properties']['center'][0])
@@ -122,9 +124,9 @@ def get_domain_properties(layers,shape,aspect_ratio):
             xs = []
             ys = []
             for subdomain in domain_z.values():
-                properties['volume'] += subdomain['properties']['area']
-                properties['volume_dilated'] += subdomain['properties']['area_dilated']
-                properties['surface_area'] += subdomain['properties']['perimeter']
+                properties['volume'] += dz*subdomain['properties']['area']
+                properties['volume_dilated'] += dz*subdomain['properties']['area_dilated']
+                properties['surface_area'] += dz*subdomain['properties']['perimeter']
                 masses.append(subdomain['properties']['area'])
                 xs.append(subdomain['properties']['center'][0])
                 ys.append(subdomain['properties']['center'][1])
