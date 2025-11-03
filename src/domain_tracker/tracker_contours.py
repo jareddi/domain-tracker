@@ -258,12 +258,13 @@ def process_contours(mz, layer, image_shape, voxel, theta_arr=None, gamma_arr=No
         if layer != None:
             domains_z[g]['gammas'] = get_values_along_contour(gamma_arr, contour, layer)
             domains_z[g]['w'] = winding_number(get_values_along_contour(theta_arr, contour, layer))
-            domains_z[g]['rho_dw'] = get_values_along_contour(rho_arr, contour, layer)
-            domains_z[g]['rho'] = np.sum(rho_arr*domains_z[g]['core'])
+            if rho_arr != None:
+                domains_z[g]['rho_dw'] = get_values_along_contour(rho_arr, contour, layer)
+                domains_z[g]['rho'] = np.sum(rho_arr*domains_z[g]['core'])
 
     # dilate core mask for assigning empty space to domains
     if layer != None:
-        dilate_domain_pbc(domains_z, polarity*mz[:,:,layer], max_dist=dil_dist, mz_thresh=dil_mz_thresh)
+        dilate_domain_pbc(domains_z, polarity*mz[:,:,layer], voxel, max_dist=dil_dist, mz_thresh=dil_mz_thresh)
     
     if layer != None and debug:
         print(f"Layer {layer}: {len(groups)} domains, {n_bps} bloch points")

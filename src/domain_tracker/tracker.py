@@ -257,7 +257,7 @@ def find_domains_frame(data, frame_idx, dil_dist=100, dil_mz_thresh=-0.5, polari
 
     # Step 2: Layer-by-layer assignment
     for layer in range(total_layers):
-        domains_z = process_contours(mz, layer, image_shape, voxel, theta_arr=theta, gamma_arr=gamma,
+        domains_z = process_contours(mz, layer, image_shape, voxel, theta_arr=theta, gamma_arr=gamma, rho_arr = rho,
                                      dil_dist=dil_dist, dil_mz_thresh=dil_mz_thresh, polarity=polarity, debug=debug)
         for key_z, domain_z in domains_z.items():
             mask_z = domain_z['core']
