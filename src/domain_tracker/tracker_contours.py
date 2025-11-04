@@ -258,9 +258,8 @@ def process_contours(mz, layer, image_shape, voxel, theta_arr=None, gamma_arr=No
         if layer != None:
             domains_z[g]['gammas'] = get_values_along_contour(gamma_arr, contour, layer)
             domains_z[g]['w'] = winding_number(get_values_along_contour(theta_arr, contour, layer))
-            if rho_arr != None:
-                domains_z[g]['rho_dw'] = get_values_along_contour(rho_arr, contour, layer)
-                domains_z[g]['rho'] = np.sum(rho_arr*domains_z[g]['core'])
+            domains_z[g]['rho_dw'] = get_values_along_contour(rho_arr, contour, layer)
+            domains_z[g]['rho'] = np.sum(rho_arr[:,:,layer]*domains_z[g]['core']) # type: ignore
 
     # dilate core mask for assigning empty space to domains
     if layer != None:

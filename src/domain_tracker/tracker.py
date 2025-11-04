@@ -277,7 +277,6 @@ def find_domains_frame(data, frame_idx, dil_dist=100, dil_mz_thresh=-0.5, polari
     n_bls = 0
     for domain in domains.values():
         domain.get_properties()
-        domain.get_rho(rho)
         domain.group_bps()
         n_bls += len(domain.bls)
         domain.pack_masks()
