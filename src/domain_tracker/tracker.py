@@ -124,6 +124,7 @@ class DomainChron:
         self.parent_ids = domain.parent_ids
         self.child_ids = domain.child_ids
         self.shape = domain.shape
+        self.voxel = domain.voxel
         self.frames = [domain.frame]
         self.tags = []
         self.type = []
