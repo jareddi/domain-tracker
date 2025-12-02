@@ -18,7 +18,70 @@ def periodic_gradient(arr, spacing=1.0, axes=(0, 1, 2), periodic_axes=(0, 1)):
         grads.append(grad)
     return grads
 
+def topological_charge_density(mx, my, mz, pbc_x=True, pbc_y=True):
+    """
+    Compute topological charge density (skyrmion number density)
+    for a 3D magnetization field.
+
+    Parameters
+    ----------
+    mx, my, mz : 3D np.ndarray
+        Magnetization components, shape (Nz, Ny, Nx)
+    pbc_x : bool
+        Apply periodic boundary conditions along x-axis
+    pbc_y : bool
+        Apply periodic boundary conditions along y-axis
+
+    Returns
+    -------
+    q : 3D np.ndarray
+        Local topological charge density at each (z, y, x)
+    """
+    Nz, Ny, Nx = mx.shape
+    q = np.zeros_like(mx)
+
+    # Shift along x
+    if pbc_x:
+        mx_xp = np.roll(mx, -1, axis=2)
+        my_xp = np.roll(my, -1, axis=2)
+        mz_xp = np.roll(mz, -1, axis=2)
+    else:
+        mx_xp = np.pad(mx[:, :, 1:], ((0, 0), (0, 0), (0, 1)), mode='edge')
+        my_xp = np.pad(my[:, :, 1:], ((0, 0), (0, 0), (0, 1)), mode='edge')
+        mz_xp = np.pad(mz[:, :, 1:], ((0, 0), (0, 0), (0, 1)), mode='edge')
+
+    # Shift along y
+    if pbc_y:
+        mx_yp = np.roll(mx, -1, axis=1)
+        my_yp = np.roll(my, -1, axis=1)
+        mz_yp = np.roll(mz, -1, axis=1)
+    else:
+        mx_yp = np.pad(mx[:, 1:, :], ((0, 0), (0, 1), (0, 0)), mode='edge')
+        my_yp = np.pad(my[:, 1:, :], ((0, 0), (0, 1), (0, 0)), mode='edge')
+        mz_yp = np.pad(mz[:, 1:, :], ((0, 0), (0, 1), (0, 0)), mode='edge')
+
+    # Finite differences
+    dmx_dx = mx_xp - mx
+    dmy_dx = my_xp - my
+    dmz_dx = mz_xp - mz
+
+    dmx_dy = mx_yp - mx
+    dmy_dy = my_yp - my
+    dmz_dy = mz_yp - mz
+
+    # Cross product of derivatives
+    cx = dmy_dx * dmz_dy - dmz_dx * dmy_dy
+    cy = dmz_dx * dmx_dy - dmx_dx * dmz_dy
+    cz = dmx_dx * dmy_dy - dmy_dx * dmx_dy
+
+    # Topological charge density
+    q = mx * cx + my * cy + mz * cz
+    q /= 4 * np.pi  # normalization
+
+    return q
+
 def magnetic_charge_density_z(Mx, My, Mz, voxel):
+
     dx, dy, dz = voxel
     dMx_dx = np.gradient(Mx, dx, axis=0)
     dMy_dy = np.gradient(My, dy, axis=1)

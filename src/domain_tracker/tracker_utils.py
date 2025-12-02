@@ -2,6 +2,7 @@ from pathlib import Path
 import os
 import re
 import numpy as np
+import blosc2 # type: ignore
 import ovf2io as ovf
 import cv2 as cv # type: ignore
 from collections import Counter, defaultdict, deque
@@ -142,6 +143,12 @@ def cumulative_rotation(angles, wrapping_tolerance = 0.9):
             diff += np.pi
         out.append(out[-1] + diff)
     return np.array(out)
+
+def safe_mean_std(data_list):
+    if len(data_list) == 0:
+        return None, None
+    stack = np.stack(data_list)
+    return np.nanmean(stack, axis=0), np.nanstd(stack, axis=0)
 
 """
 %%%%%%%%%%%%%%%%%%%%%%%
