@@ -1,12 +1,15 @@
+"""Geometric properties for periodic contours and three-dimensional domains.
+
+TODO(doc): Define coordinate order and physical units for centers, area,
+perimeter, volume, orientation, and aspect ratio.
+"""
+
 from .tracker_utils import *
 
-"""
-%%%%%%%%%%%%%%%%%%%%%%%
------------------------
- Properties Functions
------------------------
-%%%%%%%%%%%%%%%%%%%%%%%
-"""
+
+# Periodic coordinates and orientation
+
+
 def unwrap_1D(values, L):
     """
     Shift 1D values under periodic boundary conditions to be near each other.
@@ -25,6 +28,8 @@ def unwrap_1D(values, L):
 def compute_orientation(xs, ys, masses=None):
     """
     Compute the orientation of a 2D point cloud using PCA.
+
+    TODO(doc): Define the angle reference direction and returned range.
     """
     xs = np.asarray(xs)
     ys = np.asarray(ys)
@@ -64,6 +69,9 @@ def get_contour_properties(contour):
     """
     Takes a stitched domain and returns contour properties.
     These properties are scaled to image coordinates, not real-space.
+
+    TODO(doc): Document the degenerate-contour defaults and OpenCV coordinate
+    convention.
     """
     properties = {}
     M = cv.moments(contour)
@@ -87,6 +95,8 @@ def get_contour_properties(contour):
 def get_domain_properties(layers,shape,aspect_ratio,voxel):
     """
     Takes a 3D domain and returns properties.
+
+    TODO(doc): Specify the ``layers`` schema and units of every returned field.
     These properties are scaled to real-space at the end.
     """
     dx, dy, dz = voxel

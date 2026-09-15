@@ -1,14 +1,25 @@
+"""Magnetization-derived angles, charges, Bloch features, and wall widths.
+
+TODO(doc): Establish one authoritative array-axis convention. Some existing
+docstrings describe ``(z, y, x)`` while callers and comments appear to use
+``(x, y, z)``.
+
+TODO(doc): State physical units and normalization conventions for charge
+densities and domain-wall widths.
+"""
+
 from .tracker_utils import *
 
-"""
-%%%%%%%%%%%%%%%%%%%%%%%
------------------------
-Magnetization Functions
------------------------
-%%%%%%%%%%%%%%%%%%%%%%%
-"""
+
+# Field derivatives and densities
+
 
 def periodic_gradient(arr, spacing=1.0, axes=(0, 1, 2), periodic_axes=(0, 1)):
+    """Return centered gradients, using periodic differences on selected axes.
+
+    TODO(doc): Specify whether ``spacing`` may vary by axis.
+    """
+
     grads = []
     for axis in axes:
         if axis in periodic_axes:
@@ -81,6 +92,10 @@ def topological_charge_density(mx, my, mz, pbc_x=True, pbc_y=True):
     return q
 
 def magnetic_charge_density_z(Mx, My, Mz, voxel):
+    """Return minus the divergence of a 3D magnetization field.
+
+    TODO(doc): Confirm the expected component/axis mapping and output units.
+    """
 
     dx, dy, dz = voxel
     dMx_dx = np.gradient(Mx, dx, axis=0)
@@ -210,6 +225,8 @@ def detect_chirality_swaps(gammas, angle_threshold=np.pi/3):
 
     return discard_false_swaps(swaps)
 
+# TODO(refactor): Consolidate these three segment extractors behind one private
+# implementation with explicit options for theta, gamma, and Bloch points.
 def segment_thetas_gammas_bps(segment,theta_arr,gamma_arr,layer,image_shape):
     """
     Extract a single segment's domain wall angle information including Bloch Points.
@@ -333,3 +350,123 @@ def find_bls(bps, distance_threshold=5.0):
         }
         bl_id += 1
     return bls
+
+# TODO(refactor): Separate normal estimation, bidirectional threshold searches,
+# and width conversion so edge/PBC behavior can be tested independently.
+def calculate_dw_width_mz(mz_layer, contour, voxel, threshold=0.866, max_dist=30):
+    """
+    Calculate domain wall width at each dw contour point using normal direction from mz gradient.
+    For each point in the DW mask, computes the gradient of mz to find the local
+    normal direction. Steps along this normal in both directions to find where
+    |mz| crosses the threshold (0.866 ≈ 60°). Width is the distance between crossings.
+
+    Parameters
+    ----------
+    mz_layer : 2D array (nx, ny)
+        Magnetization z-component at a single z-layer
+    contour : 2D boolean array (nx, ny)
+        Domain wall mask at this layer (True where DW exists)
+    voxel : tuple (dx, dy, dz)
+        Voxel dimensions in physical units
+    threshold : float
+        |mz| threshold for edge detection (default 0.866 ≈ 60°)
+    max_dist : float
+        Maximum distance (in voxels) to step along normal (default 30)
+
+    Returns
+    -------
+    widths : 1D array
+        Width at each True point in dw_mask (NaN if unable to compute)
+    """
+    dx, dy, _ = voxel
+    nx, ny = mz_layer.shape  # nx = rows (y), ny = cols (x)
+
+    # ---------------------------------------------------------
+    # Normalize contour shape (OpenCV → (N,2))
+    # ---------------------------------------------------------
+    contour = np.asarray(contour).reshape(-1, 2)
+    if len(contour) == 0:
+        return np.array([])
+
+    # ---------------------------------------------------------
+    # Gradient (central difference with periodic BC)
+    # ---------------------------------------------------------
+    grad_y = (np.roll(mz_layer, -1, axis=0) - np.roll(mz_layer, 1, axis=0)) / (2 * dx)
+    grad_x = (np.roll(mz_layer, -1, axis=1) - np.roll(mz_layer, 1, axis=1)) / (2 * dy)
+
+    grad_mag = np.sqrt(grad_x**2 + grad_y**2)
+    grad_mag = np.where(grad_mag > 1e-6, grad_mag, 1.0)
+
+    norm_x = grad_x / grad_mag
+    norm_y = grad_y / grad_mag
+
+    # ---------------------------------------------------------
+    # Sampling setup
+    # ---------------------------------------------------------
+    widths = []
+    max_steps = int(np.ceil(max_dist))
+    steps = np.arange(-max_steps, max_steps + 1, dtype=float)
+
+    # ---------------------------------------------------------
+    # Loop over contour points
+    # ---------------------------------------------------------
+    for pt in contour:
+        x0, y0 = pt  # OpenCV: (x, y) = (col, row)
+
+        # Convert to array indices
+        iy = int(np.round(y0)) % nx   # row
+        ix = int(np.round(x0)) % ny   # col
+
+        nx_val = norm_x[iy, ix]
+        ny_val = norm_y[iy, ix]
+
+        # Skip if gradient is too small
+        if np.abs(nx_val) < 1e-6 and np.abs(ny_val) < 1e-6:
+            widths.append(np.nan)
+            continue
+
+        mz_samples = []
+
+        for step in steps:
+            x_sample = x0 + step * nx_val
+            y_sample = y0 + step * ny_val
+
+            # periodic BC
+            x_sample %= ny
+            y_sample %= nx
+
+            # bilinear interpolation (NOTE: row = y, col = x)
+            iy_low = int(np.floor(y_sample)) % nx
+            ix_low = int(np.floor(x_sample)) % ny
+            iy_high = (iy_low + 1) % nx
+            ix_high = (ix_low + 1) % ny
+
+            fx = x_sample - np.floor(x_sample)
+            fy = y_sample - np.floor(y_sample)
+
+            mz_val = (
+                mz_layer[iy_low, ix_low] * (1 - fx) * (1 - fy) +
+                mz_layer[iy_low, ix_high] * fx * (1 - fy) +
+                mz_layer[iy_high, ix_low] * (1 - fx) * fy +
+                mz_layer[iy_high, ix_high] * fx * fy
+            )
+
+            mz_samples.append(mz_val)
+
+        mz_samples = np.array(mz_samples)
+
+        # -----------------------------------------------------
+        # Threshold crossing
+        # -----------------------------------------------------
+        mz_abs = np.abs(mz_samples)
+        above = mz_abs > threshold
+
+        transitions = np.where(np.diff(above.astype(int)) != 0)[0]
+
+        if len(transitions) >= 2:
+            width = (transitions[-1] - transitions[0]) * 1.0
+            widths.append(width)
+        else:
+            widths.append(np.nan)
+
+    return np.array(widths)

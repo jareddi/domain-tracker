@@ -1,3 +1,10 @@
+"""Shared array, periodic-boundary, contour, and chronology utilities.
+
+TODO(refactor): Split this module into focused array/PBC, contour, Bloch-line,
+file-discovery, and chronology-filtering modules once import dependencies have
+been untangled.
+"""
+
 from pathlib import Path
 import os
 import re
@@ -7,13 +14,7 @@ import ovf2io as ovf
 import cv2 as cv # type: ignore
 from collections import Counter, defaultdict, deque
 
-"""
-%%%%%%%%%%%%%%%%%%%%%%%
------------------------
-   Simple Functions    
------------------------
-%%%%%%%%%%%%%%%%%%%%%%%
-"""
+# General array and contour helpers
 
 def get_data(data):
     """
@@ -28,6 +29,12 @@ def get_data(data):
     return data, title # type: ignore
 
 def check_edge_point(points, image_shape):
+    """Report whether one or more contour points lie on an image boundary.
+
+    TODO(doc): The accepted single-point representation and the order of
+    ``image_shape`` are ambiguous; standardize both before expanding this API.
+    """
+
     width, height = image_shape
 
     # If the input is a single point (tuple)
@@ -78,6 +85,13 @@ def unpack_mask(packed_mask, original_shape):
     return unpacked.reshape(original_shape).astype(bool)
 
 def contours_mask(contours, image_shape, closed=True, fill=True, pack=False):
+    """Rasterize OpenCV contours into a boolean image mask.
+
+    TODO(doc): Confirm whether ``image_shape`` is ``(width, height)`` or NumPy
+    ``(rows, columns)`` and document the effect of ``closed`` when ``fill`` is
+    also true.
+    """
+
     mask = np.zeros(image_shape)
     if closed:
         if fill:
@@ -92,6 +106,8 @@ def contours_mask(contours, image_shape, closed=True, fill=True, pack=False):
         return mask.astype(bool)
 
 def shift_contour(contour, offset):
+    """Return a contour translated by an xy offset."""
+
     return contour + offset.reshape(1, 1, 2)
 
 def shift_segment(prev_end, segment, image_shape):
@@ -125,38 +141,192 @@ def get_values_along_contour(data, contour, z_index):
     y = points[:, 1] % h
     return data[x, y, z_index]
 
-def cumulative_rotation(angles, wrapping_tolerance = 0.9):
+def cumulative_rotation(angles, wrapping_tolerance=0.9, threshold=np.pi/2):
+    """Return cumulative angular rotation and its first threshold crossing.
+
+    TODO(doc): Define ``wrapping_tolerance`` geometrically and state whether the
+    returned crossing is an input index or an index in the filtered series.
+    """
+
     angles = np.asarray(angles)
     valid_mask = ~np.isnan(angles)
-    angles = angles[valid_mask]
+    valid_indices = np.nonzero(valid_mask)[0]  # original indices
 
-    if len(angles) == 0:
-        return np.array([])
+    angles_valid = angles[valid_mask]
+
+    if len(angles_valid) == 0:
+        return np.array([]), None
 
     out = [0]
-    for i in range(1, len(angles)):
-        diff = angles[i] - angles[i - 1]
+    crossing_index = None
+
+    for i in range(1, len(angles_valid)):
+        diff = angles_valid[i] - angles_valid[i - 1]
         # Correct for discontinuity at ±π/2 (equivalent to a jump of ±π)
-        if diff > wrapping_tolerance*np.pi:
+        if diff > wrapping_tolerance * np.pi:
             diff -= np.pi
-        elif diff < -wrapping_tolerance*np.pi:
+        elif diff < -wrapping_tolerance * np.pi:
             diff += np.pi
-        out.append(out[-1] + diff)
-    return np.array(out)
+
+        cumulative = out[-1] + diff
+        out.append(cumulative)
+
+        # Check for threshold crossing
+        if crossing_index is None and abs(cumulative) >= threshold:
+            crossing_index = valid_indices[i]  # map back to original index
+
+    return np.array(out), crossing_index
+
+
+def _periodic_delta(delta, length):
+    """Return the shortest signed displacement under periodic boundaries."""
+
+    if length is None or not np.isfinite(length) or length <= 0:
+        return delta
+    half = float(length) / 2.0
+    if delta > half:
+        delta -= float(length)
+    elif delta < -half:
+        delta += float(length)
+    return delta
+
+
+def bloch_line_orientations_relative_to_center(bls, center, shape=None):
+    """Return per-Bloch-line polar angles about a domain center.
+
+    Angles are measured in the image xy plane with the +x direction as
+    theta = 0. The representative ``in`` and ``out`` angles use the largest
+    z-extent Bloch line of each type, but ``all`` records every BL angle.
+    """
+
+    by_type = {"in": np.nan, "out": np.nan}
+    all_orientations = {}
+    representative = {"in": (None, None, -np.inf), "out": (None, None, -np.inf)}
+
+    if center is None:
+        return by_type, np.nan, all_orientations
+    center = np.asarray(center, dtype=float).ravel()
+    if center.size < 2 or not np.all(np.isfinite(center[:2])):
+        return by_type, np.nan, all_orientations
+
+    entries = bls.values() if hasattr(bls, "values") else []
+    width = shape[0] if shape is not None and len(shape) > 0 else None
+    height = shape[1] if shape is not None and len(shape) > 1 else None
+
+    for bl_id, bl in enumerate(entries):
+        bl_type = bl.get("type")
+        position = bl.get("position")
+        if bl_type not in ("in", "out") or position is None:
+            continue
+        position = np.asarray(position, dtype=float).ravel()
+        if position.size < 2 or not np.all(np.isfinite(position[:2])):
+            continue
+        dx = _periodic_delta(float(position[0] - center[0]), width)
+        dy = _periodic_delta(float(position[1] - center[1]), height)
+        angle = float(np.arctan2(dy, dx))
+        all_orientations[str(bl_id)] = angle
+
+        extent = bl.get("z_extent", (0, 0))
+        if extent is None or len(extent) < 2:
+            z_range = 0.0
+        else:
+            z_range = float(extent[1]) - float(extent[0])
+        if z_range >= representative[bl_type][2]:
+            representative[bl_type] = (angle, position[:2].astype(float), z_range)
+
+    for bl_type, (angle, _, _) in representative.items():
+        if angle is not None:
+            by_type[bl_type] = float(angle)
+
+    in_position = representative["in"][1]
+    out_position = representative["out"][1]
+    if in_position is not None and out_position is not None:
+        dx = _periodic_delta(float(out_position[0] - in_position[0]), width)
+        dy = _periodic_delta(float(out_position[1] - in_position[1]), height)
+        legacy_pair_orientation = float(np.arctan2(dy, dx))
+    else:
+        legacy_pair_orientation = np.nan
+    return by_type, legacy_pair_orientation, all_orientations
+
+
+def assign_bloch_line_orientations(domain):
+    """Populate a chronology-like object with per-type BL polar orientations."""
+
+    centers = getattr(domain, "properties", {}).get("center", [])
+    bls_series = getattr(domain, "bls", [])
+    by_type = {"in": [], "out": []}
+    all_series = []
+    legacy_pair = []
+
+    for index, bls in enumerate(bls_series):
+        center = centers[index] if index < len(centers) else None
+        angles, pair_angle, all_angles = bloch_line_orientations_relative_to_center(
+            bls,
+            center,
+            shape=getattr(domain, "shape", None),
+        )
+        by_type["in"].append(float(angles["in"]) if np.isfinite(angles["in"]) else np.nan)
+        by_type["out"].append(float(angles["out"]) if np.isfinite(angles["out"]) else np.nan)
+        legacy_pair.append(float(pair_angle) if np.isfinite(pair_angle) else np.nan)
+        all_series.append(all_angles)
+
+    domain.bl_orientations_by_type = by_type
+    domain.bl_orientation_in = by_type["in"]
+    domain.bl_orientation_out = by_type["out"]
+    domain.bl_orientations_all = all_series
+    domain.bl_orientations = legacy_pair
+    return domain
+
+
+def directional_rotation_crossing(angles, threshold=np.pi / 2):
+    """Return cumulative directional rotation and first threshold crossing."""
+
+    angles = np.asarray(angles, dtype=float)
+    valid_mask = np.isfinite(angles)
+    valid_indices = np.flatnonzero(valid_mask)
+    if valid_indices.size == 0:
+        return np.array([]), None
+    unwrapped = np.unwrap(angles[valid_mask])
+    cumulative = unwrapped - unwrapped[0]
+    crossing = np.flatnonzero(np.abs(cumulative) >= float(threshold))
+    crossing_index = int(valid_indices[crossing[0]]) if crossing.size else None
+    return cumulative, crossing_index
+
+
+def bloch_orientation_rotation_crossing(domain, threshold=np.pi / 2):
+    """Return the earliest rotation crossing from per-type BL orientations."""
+
+    candidates = []
+    by_type = getattr(domain, "bl_orientations_by_type", None)
+    if isinstance(by_type, dict):
+        candidates.extend(by_type.get(key, []) for key in ("in", "out"))
+    else:
+        for attr in ("bl_orientation_in", "bl_orientation_out"):
+            values = getattr(domain, attr, None)
+            if values is not None:
+                candidates.append(values)
+
+    crossings = []
+    for values in candidates:
+        _, crossing_index = directional_rotation_crossing(values, threshold=threshold)
+        if crossing_index is not None:
+            crossings.append(crossing_index)
+    if crossings:
+        return None, min(crossings)
+
+    if hasattr(domain, "bl_orientations"):
+        return cumulative_rotation(domain.bl_orientations, threshold=threshold)
+    return np.array([]), None
 
 def safe_mean_std(data_list):
+    """Return NaN-aware elementwise mean and standard deviation, or two ``None`` values."""
+
     if len(data_list) == 0:
         return None, None
     stack = np.stack(data_list)
     return np.nanmean(stack, axis=0), np.nanstd(stack, axis=0)
 
-"""
-%%%%%%%%%%%%%%%%%%%%%%%
------------------------
-  Cleaning Functions   
------------------------
-%%%%%%%%%%%%%%%%%%%%%%%
-"""
+# Contour cleanup
 def wrap_contours(contours, image_shape, threshold=0.5):
     """
     Wraps contours using periodic boundary conditions and breaks them into segments
@@ -189,6 +359,8 @@ def wrap_contours(contours, image_shape, threshold=0.5):
     return wrapped_segments
 
 def remove_duplicate_points(contour):
+    """Remove repeated contour coordinates while preserving first occurrence."""
+
     seen = set()
     unique_pts = []
     for pt in contour:
@@ -266,14 +438,9 @@ def clean_double_backs(n, edge_flags, dup_flags):
             if not edge_flags[next_f] or not edge_flags[next_b]:
                 # Don't include this point; it's likely part of the return path
                 remove.pop()
-            """
-            if next_f in double_backs:
-                # It's a valid edge and leads to another doubleback; include it
-                remove.append(next_f)
-            if next_b in double_backs:
-                # It's a valid edge and leads to another doubleback; include it
-                remove.append(next_b)
-            """
+            # TODO(doc): The former implementation conditionally retained
+            # neighboring double-back points here. Verify the intended boundary
+            # topology before changing the current removal rule.
 
         removed.update(remove)
 
@@ -321,13 +488,7 @@ def clean_contour(contour, shared_indices, image_shape):
 
     return contour[keep_mask], updated_shared_indices
 
-"""
-%%%%%%%%%%%%%%%%%%%%%%%
------------------------
-     Segmentation   
------------------------
-%%%%%%%%%%%%%%%%%%%%%%%
-"""
+# Periodic contour segmentation
 def find_shared_indices(values1, values2, indices1):
     """
     Return indices from indices1 corresponding to shared values between values1 and values2.
@@ -340,6 +501,12 @@ def find_shared_indices(values1, values2, indices1):
     return [idx for val, idx in zip(values1, indices1) if val in shared]
 
 def find_unsegmented_pairs(indices, contour_length):
+    """Return starts of adjacent index pairs that still require a contour cut.
+
+    TODO(doc): Explain why clusters longer than two are excluded by the XOR
+    test and how wraparound pairs should be represented.
+    """
+
     indices = np.asarray(indices)
     sorted_idx = np.argsort(indices)
     sorted_indices = indices[sorted_idx]
@@ -403,6 +570,8 @@ def contours_touch(c1, c2, image_shape, axis):
     return (len(shared_indices) > 0), sorted(set(shared_indices))
 
 def pbc_close(p1, p2, w, h):
+    """Return whether two xy points are adjacent under periodic boundaries."""
+
     dx = (p1[0] - p2[0]) % w
     dy = (p1[1] - p2[1]) % h
     if dx > w // 2: dx -= w
@@ -433,13 +602,7 @@ def segments_touch(seg1, seg2, image_shape, forbidden_points=None):
 
     return touch_any, touch_oriented
 
-"""
-%%%%%%%%%%%%%%%%%%%%%%%
------------------------
-    File Processing   
------------------------
-%%%%%%%%%%%%%%%%%%%%%%%
-"""
+# OVF filename processing
 def build_prefix_index_dict(fnames):
     """
     Splits .ovf files into two dictionaries:
@@ -461,3 +624,29 @@ def build_prefix_index_dict(fnames):
                 other_index_map[prefix][index] = f
 
     return m_index_map, other_index_map
+
+# Chronology filtering
+
+def filter_domains(domain, min_frames=0, skipII=True):
+    """Return whether a chronology should be excluded from analysis.
+
+    TODO(doc): The function name suggests that it returns retained data, while
+    ``True`` currently means "exclude". Rename or make that polarity explicit.
+    TODO(doc): Define why ``abs(min_frames)`` is used and whether the boundary
+    comparison should remain inclusive.
+    """
+
+    filter = False
+    if domain.frames[0] == 0:
+        filter = True  # skip domains starting at frame 0
+    if len(domain.frames) <= abs(min_frames):
+        filter = True  # skip domains without enough frames
+    if not domain.parent_ids:
+        filter = True  # skip domains without parent IDs
+    if domain.child_ids:
+        filter = True  # skip domains with children
+    if all(x == 2 for x in domain.type) and not 'rotates' in domain.tags:
+        filter = True  # skip type II bubbles which do not originate from stripe collapse
+    if all(x == 2 for x in domain.type) and skipII:
+        filter = True  # skip all type II bubbles if specified
+    return filter

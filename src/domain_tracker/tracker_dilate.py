@@ -1,3 +1,9 @@
+"""Periodic, non-overlapping dilation of per-layer domain masks.
+
+TODO(doc): Confirm whether distance limits are intentionally measured in pixels
+rather than physical units derived from ``voxel``.
+"""
+
 from .tracker_utils import *
 from scipy.ndimage import distance_transform_edt
 
@@ -10,6 +16,10 @@ def dilate_domain_pbc(domains_z, mz, voxel, max_dist = None, mz_thresh = None):
     Parameters:
         domains_z: dict[int, dict], where each value contains a 'core' 2D mask
         max_dist: int, maximum pixel distance for dilation
+
+    TODO(doc): Document the expected ``mz`` shape, threshold sign convention,
+    tie behavior between equally near domains, and the function's ``None``
+    return value.
     """
     if not domains_z:
         return  # nothing to do if domains_z is empty

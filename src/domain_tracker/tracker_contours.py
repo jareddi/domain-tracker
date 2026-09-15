@@ -1,13 +1,18 @@
+"""Contour extraction, periodic stitching, and per-layer domain assembly.
+
+Contours use OpenCV's ``(x, y)`` point representation while NumPy arrays are
+indexed by axis. Callers should not infer one convention from the other.
+
+TODO(doc): Define the authoritative mapping between OpenCV coordinates,
+``image_shape``, and NumPy axes for rectangular simulations.
+"""
+
 from .tracker_properties import *
 from .tracker_mag import *
 
-"""
-%%%%%%%%%%%%%%%%%%%%%%%
------------------------
-   Contour Functions
------------------------
-%%%%%%%%%%%%%%%%%%%%%%%
-"""
+
+# Contour discovery and periodic networks
+
 
 def find_contours(arr, layer=None):
     """
@@ -82,13 +87,7 @@ def find_contour_networks(contours, image_shape):
 
     return grouped_contours, grouped_shared_indices
 
-"""
-%%%%%%%%%%%%%%%%%%%%%%%
------------------------
-   Segment Functions
------------------------
-%%%%%%%%%%%%%%%%%%%%%%%
-"""
+# Contour segmentation and stitching
 
 def find_contour_segments(contour, shared_indices, image_shape):
     """
@@ -144,6 +143,8 @@ def find_contour_segments(contour, shared_indices, image_shape):
     return [seg[:, np.newaxis, :] for seg in segments], forbidden_pairs
 
 def find_segment_networks(segments, image_shape):
+    """Group contour segments that touch under periodic boundaries."""
+
     n = len(segments)
     graph = defaultdict(set)
 
@@ -170,6 +171,12 @@ def find_segment_networks(segments, image_shape):
     return groups
 
 def stitch_segment_group(segments, image_shape, forbidden_points=None):
+    """Join a connected segment group into one continuous contour.
+
+    TODO(doc): Specify whether an incomplete result is valid when no next
+    segment can be oriented and joined.
+    """
+
     used = set()
     contour = segments[0]
     used.add(0)
@@ -205,6 +212,8 @@ def stitch_segment_group(segments, image_shape, forbidden_points=None):
     return contour
 
 def process_segments_from_contours(contours, shared_indices, image_shape):
+    """Clean, segment, group, and stitch one periodic contour network."""
+
     segments = []
     all_forbidden_pairs = set()
     for i,contour in enumerate(contours):
@@ -221,13 +230,7 @@ def process_segments_from_contours(contours, shared_indices, image_shape):
 
     return stitched_contours
 
-"""
-%%%%%%%%%%%%%%%%%%%%%%%
------------------------
-      All-in-one
------------------------
-%%%%%%%%%%%%%%%%%%%%%%%
-"""
+# Per-layer domain assembly
 
 def process_contours(mz, layer, image_shape, voxel, theta_arr=None, gamma_arr=None, rho_arr=None, q_arr=None,
                      polarity=1, debug=False):
@@ -253,6 +256,7 @@ def process_contours(mz, layer, image_shape, voxel, theta_arr=None, gamma_arr=No
             contour = group[0]
         domains_z[g]['core'] = contours_mask(group,image_shape)
         domains_z[g]['dw'] = contours_mask(wrap_contours(segments,image_shape),image_shape,closed=False)
+        domains_z[g]['dw_width'] = calculate_dw_width_mz(mz[:,:,layer], contour, voxel) if layer != None else None
         domains_z[g]['properties'] = get_contour_properties(contour)
         if layer != None:
             domains_z[g]['gamma'] = get_values_along_contour(gamma_arr, contour, layer)
@@ -260,10 +264,12 @@ def process_contours(mz, layer, image_shape, voxel, theta_arr=None, gamma_arr=No
             domains_z[g]['rho'] = get_values_along_contour(rho_arr, contour, layer)
             domains_z[g]['q'] = get_values_along_contour(q_arr, contour, layer)
         if layer == 0:
-            domains_z[g]['sigma0'] = get_values_along_contour(-mz, contour, layer)
+            domains_z[g]['sigma0'] = -mz[:,:,layer][domains_z[g]['core']].sum()
+            domains_z[g]['sigma0_dw'] = get_values_along_contour(-mz, contour, layer)
         if layer == mz.shape[2]-1:
-            domains_z[g]['sigma1'] = get_values_along_contour(mz, contour, layer)
-    
+            domains_z[g]['sigma1'] = mz[:,:,layer][domains_z[g]['core']].sum()
+            domains_z[g]['sigma1_dw'] = get_values_along_contour(mz, contour, layer)
+
     if layer != None and debug:
         print(f"Layer {layer}: {len(groups)} domains, {n_bps} bloch points")
     return domains_z
