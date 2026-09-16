@@ -1,0 +1,2 @@
+# Keep notebooks in the repository, but exclude them from language statistics.
+*.ipynb -linguist-detectable
