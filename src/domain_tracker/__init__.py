@@ -67,6 +67,7 @@ from .tracker_analysis import (
     plot_surface_charge,
 )
 from .tracker_figures import (
+    make_figure1,
     make_figure5,
     make_figure6,
     make_figure7,
@@ -133,6 +134,7 @@ __all__ = [
     'plot_surface_charge',
 
     # manuscript figures
+    'make_figure1',
     'make_figure5',
     'make_figure6',
     'make_figure7',

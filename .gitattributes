@@ -1,2 +1,4 @@
 # Keep notebooks in the repository, but exclude them from language statistics.
 *.ipynb -linguist-detectable
+*.h5 filter=lfs diff=lfs merge=lfs -text
+*.ovf filter=lfs diff=lfs merge=lfs -text

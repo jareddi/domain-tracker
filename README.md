@@ -138,6 +138,43 @@ Package plotting functions cover domain populations, transitions, Bloch-line
 behavior, energy evolution, depth profiles, and surface charge.
 `pyvista_generate_movie` provides 3D movie rendering.
 
+`make_figure1(domains_chron, ovf_directory=ovf_dir)` creates a PRB
+double-column, three-panel montage of Type I, II, and III bubbles. It uses
+the four-state transition montage's rendering settings from `plot_chron.ipynb`
+and the same subplot spacing and shared helicity colorbar, without the summary
+row. Its defaults select `(23, 8)`, `(55, 17)`, and `(75, 24)` respectively;
+the second value is a chronology index. Pass a `selections` dictionary with
+keys `"type-I"`, `"type-II"`, and `"type-III"` to change representatives.
+`render_kwargs` overrides renderer settings; Figure 1 adds no special camera
+padding, mesh scaling, or cropping. The notebook example in
+`notebooks/cheeky_lil_pngs.ipynb` uses these defaults.
+
+`render_domain_transition_3d` and `make_figure6` show inferred Bloch points as
+opaque white spheres at interior ends of partial Bloch-line pairs. Each pair's
+endpoints are compared using circular helicity changes across their respective
+BL/non-BL layer boundaries; the larger change receives the marker. Surface ends,
+unpaired ends, tied gradients, and missing neighboring layers are omitted.
+This visualization heuristic does not establish a topological singularity.
+Use `show_bloch_points=False` to hide markers, or `bloch_point_radius=0.8` to
+set their radius in rendering voxel units. The default radius is the BL
+ellipse's major semiaxis (`bloch_line_radius * sqrt(bloch_line_radial_aspect)`,
+with aspect clamped to at least one). BL tubes and the shell reach voxel faces
+rather than stopping at layer centers.
+When a BL shrinks to a single layer, it is replaced by one white sphere at
+the layer center, using the same radius and visibility settings.
+BLs and BPs use X-ray rendering: pixels in front of the shell are opaque by
+default, while shell-occluded pixels are translucent. Set
+`bloch_hidden_opacity=0.25` to control the hidden opacity, or zero to hide occluded
+features. Visible BL opacity is controlled by `bloch_line_opacity` (default one).
+Only shell-visible BP pixels have foreground priority over BLs; hidden BPs
+cannot cover visible lines. Opacity follows the camera and can vary along one
+line or across a partly hidden sphere. Geometry remains intact.
+The flat white spheres have camera-following black
+silhouettes by default; use
+`bloch_point_outline=False` to hide them or `bloch_point_outline_width=2.0` to
+set the border width in pixels. These settings work in both 3D rendering and
+`make_figure6`.
+
 ## Source organization
 
 The reusable Python implementation lives in `src/domain_tracker/`.

@@ -1,4 +1,4 @@
-"""Composite plotting helpers for manuscript Figures 5, 6, and 7.
+"""Composite plotting helpers for manuscript Figures 1, 5, 6, and 7.
 
 TODO(doc): Record the shared coordinate, field-sign, time, length-unit, and
 domain-type conventions used by all manuscript figures.
@@ -18,6 +18,7 @@ from .plot_style import (
     DOMAIN_TYPE_COLORS,
     PRB_COLORS,
     PRB_DOUBLE_COLUMN,
+    PRB_RCPARAMS,
     PRB_SINGLE_COLUMN,
     style_prb_axes,
 )
@@ -1527,7 +1528,7 @@ def make_figure5(
         population_stats,
         ax=population_ax,
         x_values=field_axis,
-        x_label="Magnetic field strength (mT)",
+        x_label="Magnetic field (mT)",
         legend=False,
     )
     population_ax.set_xlim(*field_xlim)
@@ -1545,7 +1546,7 @@ def make_figure5(
         bin_width=transition_bin_width,
         legend=True,
     )
-    transition_ax.set_xlabel("Magnetic field strength (mT)")
+    transition_ax.set_xlabel("Magnetic field (mT)")
     transition_ax.set_ylabel("Transition count")
     transition_ax.set_xlim(*field_xlim)
     requested_transition_ylim = transition_ylim if transition_ylim is not None else ylim
@@ -1943,6 +1944,187 @@ def _crop_shared_white_margin(images, padding_fraction=0.04, threshold=250):
     return [image[row0:row1, col0:col1] for image in arrays]
 
 
+def _select_bloch_point_endpoints(paths, gamma_volume, *, valid_layers=None, z_spacing=1.0,
+                                line_types=None):
+    """Infer one singular endpoint per paired, interior BL termination.
+
+    ``paths`` maps BL IDs to (x, y, z) layer-center coordinates; helicity is
+    indexed (y, x, z). Compare the shortest angular change at the same wall
+    location across the BL/non-BL layer boundary. This is a rendering heuristic,
+    not a topological measurement of a magnetic singularity. Missing layers,
+    unpaired ends, and indistinguishable gradients do not receive markers.
+    """
+
+    from scipy.ndimage import map_coordinates
+
+    nz = gamma_volume.shape[2]
+    valid_layers = set(range(nz)) if valid_layers is None else set(valid_layers)
+    candidates = {}
+
+    def sample_angle(point, layer):
+        coordinates = np.array([[point[1] % gamma_volume.shape[0]],
+                                [point[0] % gamma_volume.shape[1]]])
+        values = gamma_volume[:, :, layer]
+        # Interpolate on the unit circle, including across periodic x/y edges.
+        real = map_coordinates(np.cos(values), coordinates, order=1, mode="grid-wrap")[0]
+        imag = map_coordinates(np.sin(values), coordinates, order=1, mode="grid-wrap")[0]
+        if not np.isfinite(real + imag) or np.hypot(real, imag) < 1e-12:
+            return np.nan
+        return np.arctan2(imag, real)
+
+    for line_id, points in paths.items():
+        for side, point, step in (("bottom", points[0], -1), ("top", points[-1], 1)):
+            layer = int(round(point[2]))
+            neighbor = layer + step
+            if not (0 <= neighbor < nz) or not {layer, neighbor} <= valid_layers:
+                continue
+            before = sample_angle(point, neighbor)
+            after = sample_angle(point, layer)
+            gradient = abs(np.arctan2(np.sin(after - before), np.cos(after - before))) / z_spacing
+            if np.isfinite(gradient):
+                candidates.setdefault(side, []).append({
+                    "line_id": line_id,
+                    "side": side,
+                    "layer": layer,
+                    "neighbor_layer": neighbor,
+                    "circular_gradient": float(gradient),
+                })
+
+    selected = []
+    for group in candidates.values():
+        # Paired in/out lines can terminate in neighboring layers. Match ends
+        # by depth proximity, requiring overlapping BL extents and opposite
+        # chirality labels when supplied. Never compare unrelated disjoint BLs.
+        pairs = []
+        for index, first in enumerate(group):
+            for second in group[index + 1:]:
+                a, b = first["line_id"], second["line_id"]
+                if line_types is not None and line_types.get(a) == line_types.get(b):
+                    continue
+                if max(paths[a][0, 2], paths[b][0, 2]) > min(paths[a][-1, 2], paths[b][-1, 2]):
+                    continue
+                pairs.append((abs(first["layer"] - second["layer"]), first, second))
+        paired = set()
+        for _, first, second in sorted(pairs, key=lambda item: item[0]):
+            if first["line_id"] in paired or second["line_id"] in paired:
+                continue
+            paired.update((first["line_id"], second["line_id"]))
+            ranked = sorted((first, second), key=lambda item: item["circular_gradient"], reverse=True)
+            if not np.isclose(ranked[0]["circular_gradient"], ranked[1]["circular_gradient"]):
+                selected.append(ranked[0])
+    return selected
+
+
+def _extend_bloch_line_to_voxel_faces(points):
+    """Extend a layer-center BL path by half a voxel at each end."""
+
+    points = np.asarray(points, dtype=float)
+    bottom, top = points[0].copy(), points[-1].copy()
+    bottom[2] -= 0.5
+    top[2] += 0.5
+    return np.vstack((bottom, points, top))
+
+
+def _depth_from_zbuffer(zbuffer, camera):
+    """Convert normalized OpenGL depth to positive camera-space distance."""
+
+    zbuffer = np.asarray(zbuffer, dtype=float)
+    near, far = camera.clipping_range
+    if camera.parallel_projection:
+        depth = near + zbuffer * (far - near)
+    else:
+        depth = 2 * near * far / (far + near - (2 * zbuffer - 1) * (far - near))
+    return np.where(zbuffer >= 1.0, np.inf, depth)
+
+
+def _capture_bloch_depth(plotter):
+    """Read depth directly, avoiding older PyVista parallel-depth conversion."""
+
+    from vtkmodules.vtkRenderingCore import vtkWindowToImageFilter
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+
+    capture = vtkWindowToImageFilter()
+    capture.SetInput(plotter.ren_win)
+    capture.ReadFrontBufferOff()
+    capture.SetInputBufferTypeToZBuffer()
+    capture.ShouldRerenderOff()
+    capture.Update()
+    output = capture.GetOutput()
+    width, height, _ = output.GetDimensions()
+    # VTK images start at the bottom-left; screenshot arrays start at the top.
+    zbuffer = vtk_to_numpy(output.GetPointData().GetScalars()).reshape(height, width)[::-1]
+    return _depth_from_zbuffer(zbuffer, plotter.camera)
+
+
+def _render_bloch_pass(camera, meshes, *, window_size, color, outline_width=None):
+    """Render isolated geometry with the scene camera and positive depth."""
+
+    import pyvista as pv
+
+    if not meshes:
+        height, width = int(window_size[1]), int(window_size[0])
+        return np.zeros((height, width, 4), dtype=np.uint8), np.full((height, width), np.inf)
+    plotter = pv.Plotter(off_screen=True, window_size=window_size)
+    try:
+        plotter.set_background("white")
+        plotter.camera = camera.copy()
+        for mesh in meshes:
+            plotter.add_mesh(mesh, color=color, opacity=1.0, lighting=False,
+                             reset_camera=False)
+            if outline_width is not None:
+                plotter.add_silhouette(mesh, color="black", opacity=1.0,
+                                       line_width=float(outline_width),
+                                       feature_angle=None, decimate=0.0)
+        plotter.reset_camera_clipping_range()
+        rgba = plotter.screenshot(return_img=True, transparent_background=True)
+        # Camera-space distances remain comparable across passes with different
+        # clipping ranges; normalized OpenGL depth does not.
+        depth = _capture_bloch_depth(plotter)
+        return rgba, depth
+    finally:
+        plotter.close()
+
+
+def _composite_bloch_visibility(scene, shell_depth, lines, line_depth, points, point_depth,
+                                *, hidden_opacity=0.25, line_opacity=1.0, tolerance=1e-3):
+    """Make shell-visible pixels opaque and occluded pixels translucent.
+
+    Visible BPs have priority over BLs. Hidden BPs never cover visible BLs;
+    hidden geometry otherwise blends in depth order. Preserve screenshot alpha.
+    """
+
+    rgba = np.asarray(scene, dtype=float) / 255.0
+    rgb_only = rgba.shape[2] == 3
+    if rgb_only:
+        rgba = np.dstack((rgba, np.ones(rgba.shape[:2])))
+    lines = np.asarray(lines, dtype=float) / 255.0
+    points = np.asarray(points, dtype=float) / 255.0
+    line_present = (lines[..., 3] > 0) & np.isfinite(line_depth)
+    point_present = (points[..., 3] > 0) & np.isfinite(point_depth)
+    line_visible = line_present & (line_depth <= shell_depth + tolerance)
+    point_visible = point_present & (point_depth <= shell_depth + tolerance)
+    line_alpha = lines[..., 3] * np.where(line_visible, line_opacity, hidden_opacity) * line_present
+    point_alpha = points[..., 3] * np.where(point_visible, 1.0, hidden_opacity) * point_present
+    point_alpha[~point_visible & line_visible] = 0.0
+    point_first = ~point_visible & (point_depth > line_depth)
+
+    def over(destination, source, alpha):
+        alpha = alpha[..., None]
+        out_alpha = alpha + destination[..., 3:4] * (1 - alpha)
+        premultiplied = (source[..., :3] * alpha
+                         + destination[..., :3] * destination[..., 3:4] * (1 - alpha))
+        out_rgb = np.divide(premultiplied, out_alpha, out=np.ones_like(premultiplied),
+                            where=out_alpha > 0)
+        return np.concatenate((out_rgb, out_alpha), axis=2)
+
+    rgba = over(rgba, points, point_alpha * point_first)
+    rgba = over(rgba, lines, line_alpha)
+    rgba = over(rgba, points, point_alpha * ~point_first)
+    if rgb_only:
+        rgba = rgba[..., :3]
+    return np.rint(np.clip(rgba, 0, 1) * 255).astype(np.uint8)
+
+
 # TODO(refactor): Split shell construction, BL/arrow mesh generation, camera
 # selection, rendering, and image cropping; group the many options into typed
 # configuration objects.
@@ -1951,6 +2133,7 @@ def render_domain_transition_3d(
     domain_id: int,
     *,
     frame_indices: Sequence[int] | None = None,
+    domain_frames: Sequence[tuple[int, int]] | None = None,
     state_sequence=(2, 3, 1),
     window_size=(700, 700),
     cmap="hsv",
@@ -1960,6 +2143,7 @@ def render_domain_transition_3d(
     show_scalar_bar=False,
     center_domain=True,
     show_domain_axes=True,
+    domain_axes=("x", "y", "z"),
     domain_axes_scale=1.725,
     domain_axes_xy_scale=2 / 3,
     domain_axes_font_size=28,
@@ -1974,6 +2158,7 @@ def render_domain_transition_3d(
     domain_axes_label_margin=0.12,
     domain_axes_z_height_factor=1.2,
     show_reference_planes=True,
+    reference_planes=("xy", "xz", "yz"),
     reference_plane_scale=1.0,
     reference_plane_opacity=0.035,
     reference_grid_opacity=0.20,
@@ -1982,13 +2167,19 @@ def render_domain_transition_3d(
     reference_plane_color="#B8BDC5",
     show_bloch_lines=True,
     bloch_line_color="black",
-    bloch_line_opacity=0.55,
+    bloch_line_opacity=1.0,
     bloch_line_radius=0.45,
     bloch_line_surface_offset=0.0,
     bloch_line_radial_aspect=2.0,
     bloch_line_project_to_surface=True,
     bloch_line_smoothing_sigma=1.0,
     bloch_line_spline_points=80,
+    bloch_line_layer_limits=None,
+    show_bloch_points=True,
+    bloch_point_radius=None,
+    bloch_point_outline=True,
+    bloch_point_outline_width=1.5,
+    bloch_hidden_opacity=0.25,
     surface_smoothing_iterations=20,
     surface_smoothing_pass_band=0.1,
     surface_boundary_smoothing=False,
@@ -2014,11 +2205,34 @@ def render_domain_transition_3d(
 
     The shell is extracted from the filled core mask using the same grid,
     contour, sampling, and HSV angle-coloring path as ``tracker_movie``.
-    Helicity is stored as ragged contour values, so shell color uses the finite
-    mean of each z-layer.
+    Helicity is reconstructed spatially from ragged contour samples. BL paths
+    and the shell reach voxel faces at z=-0.5 and z=Nz-0.5 (voxel coordinates).
+
+    ``show_bloch_points`` adds opaque white spheres to inferred singular ends
+    of partial BL pairs, selecting the larger circular helicity gradient across
+    each interior BL/non-BL layer boundary. Tied, unpaired, or missing-layer
+    comparisons are omitted. ``bloch_point_radius`` is in rendering voxel units;
+    ``None`` uses the BL ellipse's major semiaxis. These are heuristic markers,
+    not a topological singularity test. Disabling BLs also disables their markers.
+    A BL confined to one layer is replaced by one white sphere at its layer
+    center, using the same radius and visibility controls.
+    ``bloch_line_layer_limits`` optionally maps absolute simulation frames to
+    inclusive (minimum, maximum) z-layer limits for rendered BL samples only.
+    BL/BP pixels visible in front of the shell are opaque by default; pixels
+    behind the shell use ``bloch_hidden_opacity`` (X-ray rendering). Only visible
+    BP pixels have foreground priority over BLs. ``bloch_line_opacity`` controls
+    visible BL opacity. ``bloch_point_outline`` adds a black camera-following
+    silhouette; ``bloch_point_outline_width`` controls its width in pixels.
 
     ``frame_indices`` are chronology-list indices, not absolute frame numbers.
     When omitted, the first ordered Type-II/III/I sequence is selected.
+    ``domain_frames`` alternatively selects (domain ID, chronology index)
+    pairs across several domains, sharing axes, planes, and camera framing.
+    These domains must have the same simulation grid and voxel spacing.
+    ``domain_axes`` selects labelled arrows from ("x", "y", "z");
+    ``reference_planes`` selects grids from ("xy", "xz", "yz"). Empty
+    selections hide the corresponding geometry, as do the show_* flags.
+    ``reference_plane_scale`` uniformly scales axes and grids.
     """
 
     import pyvista as pv
@@ -2028,13 +2242,56 @@ def render_domain_transition_3d(
         available = list(domains_chron)[:12]
         raise KeyError(f"Domain {domain_id} is not present; available IDs include {available}")
     domain = domains_chron[domain_id]
+    axis_names = tuple(domain_axes)
+    plane_names = ((reference_planes,) if isinstance(reference_planes, str)
+                   else tuple(reference_planes))
+    if len(set(axis_names)) != len(axis_names) or any(name not in ("x", "y", "z") for name in axis_names):
+        raise ValueError("domain_axes must contain distinct names from ('x', 'y', 'z')")
+    if len(set(plane_names)) != len(plane_names) or any(name not in ("xy", "xz", "yz") for name in plane_names):
+        raise ValueError("reference_planes must contain distinct names from ('xy', 'xz', 'yz')")
+    axis_indices = np.array([("x", "y", "z").index(name) for name in axis_names], dtype=int)
+    show_domain_axes = bool(show_domain_axes and axis_names)
+    show_reference_planes = bool(show_reference_planes and plane_names)
+    framing_axes = set(axis_names) if show_domain_axes else set()
+    if show_reference_planes:
+        framing_axes.update("".join(plane_names))
+    framing_indices = np.array([i for i, name in enumerate(("x", "y", "z"))
+                                if name in framing_axes], dtype=int)
     shape = tuple(int(value) for value in domain.shape)
     voxel_nm = tuple(float(value) * 1e9 for value in domain.voxel)
+    reference_plane_scale = float(reference_plane_scale)
+    if not np.isfinite(reference_plane_scale) or reference_plane_scale <= 0:
+        raise ValueError("reference_plane_scale must be finite and positive")
+    point_radius = (
+        float(bloch_line_radius) * np.sqrt(max(float(bloch_line_radial_aspect), 1.0))
+        if bloch_point_radius is None else float(bloch_point_radius)
+    )
+    if not np.isfinite(point_radius) or point_radius <= 0:
+        raise ValueError("bloch_point_radius must be finite and positive")
+    for name, opacity in (("bloch_hidden_opacity", bloch_hidden_opacity),
+                          ("bloch_line_opacity", bloch_line_opacity)):
+        if not np.isfinite(float(opacity)) or not 0 <= float(opacity) <= 1:
+            raise ValueError(f"{name} must be between 0 and 1")
     frames = np.asarray(domain.frames, dtype=int)
     types = list(domain.type)
-    selected = list(frame_indices) if frame_indices is not None else _select_state_indices(types, state_sequence=state_sequence)
-    if any(index < 0 or index >= len(frames) for index in selected):
-        raise IndexError("frame_indices contains an index outside this domain chronology")
+    if domain_frames is None:
+        selected = list(frame_indices) if frame_indices is not None else _select_state_indices(types, state_sequence=state_sequence)
+        selections = [(domain_id, index) for index in selected]
+    else:
+        if frame_indices is not None:
+            raise ValueError("Select frames with either frame_indices or domain_frames")
+        selections = list(domain_frames)
+        selected = [index for _, index in selections]
+    if not selections:
+        raise ValueError("At least one domain frame must be selected")
+    for selected_id, index in selections:
+        selected_domain = domains_chron[selected_id]
+        if index < 0 or index >= len(selected_domain.frames):
+            raise IndexError(f"Chronology index {index} is outside domain {selected_id}")
+        if tuple(selected_domain.shape) != shape or not np.allclose(
+            np.asarray(selected_domain.voxel) * 1e9, voxel_nm,
+        ):
+            raise ValueError("Shared rendering requires matching simulation grids and voxel spacing")
 
     def smooth_shell_geometry(shell):
         """Apply configured Taubin smoothing to a shell mesh."""
@@ -2050,14 +2307,14 @@ def render_domain_transition_3d(
             normalize_coordinates=True,
         )
 
-    def bloch_line_meshes(frame_index, recenter_shifts, shell_surface):
+    def bloch_line_meshes(frame_index, recenter_shifts, shell_surface, gamma_volume):
         """Build configured Bloch-line meshes for one chronology frame."""
 
         if not show_bloch_lines or frame_index >= len(getattr(domain, "bls", [])):
-            return []
+            return [], [], []
         bls = domain.bls[frame_index]
         if not hasattr(bls, "values"):
-            return []
+            return [], [], []
         frame_bps = domain.bps[frame_index] if frame_index < len(getattr(domain, "bps", [])) else []
         shift_y, shift_x = recenter_shifts
 
@@ -2156,8 +2413,8 @@ def render_domain_transition_3d(
             faces.extend((n_sides, *(last_ring + side for side in range(n_sides))))
             return pv.PolyData(surface_points, np.asarray(faces, dtype=np.int64))
 
-        meshes = []
-        for bl in bls.values():
+        paths = {}
+        for line_id, bl in bls.items():
             positions = []
             for bp_index in bl.get("bp_indices", []):
                 try:
@@ -2178,46 +2435,83 @@ def render_domain_transition_3d(
                 continue
 
             points = np.asarray(positions, dtype=float)
+            if bloch_line_layer_limits is not None:
+                limits = bloch_line_layer_limits.get(int(frames[frame_index]))
+                if limits is not None:
+                    points = points[(points[:, 2] >= limits[0]) &
+                                    (points[:, 2] <= limits[1])]
+                    if not len(points):
+                        continue
             points = points[np.argsort(points[:, 2], kind="stable")]
             # Stored Bloch points are (x, y, z); shell coordinates are also
             # (x, y, z), while mask recentering was applied as (shift_y, shift_x).
             points[:, 0] = unwrap_periodic(points[:, 0] + shift_x, shape[1], shape[1] / 2)
             points[:, 1] = unwrap_periodic(points[:, 1] + shift_y, shape[0], shape[0] / 2)
             points = coherent_layer_path(points)
+            paths[line_id] = points
+
+        gamma_layers = domain.gamma[frame_index]
+        valid_layers = [
+            layer for layer, values in enumerate(gamma_layers if gamma_layers is not None else [])
+            if values is not None and np.any(np.isfinite(np.asarray(values, dtype=float)))
+        ]
+        point_ends = _select_bloch_point_endpoints(
+            paths, gamma_volume, valid_layers=valid_layers, z_spacing=voxel_nm[2],
+            line_types={line_id: bl.get("type") for line_id, bl in bls.items()}
+            if all(bl.get("type") is not None for bl in bls.values()) else None,
+        ) if show_bloch_points else []
+        meshes, point_meshes = [], []
+        for line_id, points in paths.items():
+            points = points.copy()
             if bloch_line_project_to_surface and shell_surface.n_points:
+                layer_centers = points[:, 2].copy()
                 _, points = shell_surface.find_closest_cell(
                     points,
                     return_closest_point=True,
                 )
                 points = np.asarray(points, dtype=float).copy()
+                points[:, 2] = layer_centers
+            if len(points) == 1:
+                # A collapsed BL is represented by one BP sphere, rather than
+                # a tube or separate spheres at its two voxel faces.
+                point_ends = [end for end in point_ends if end["line_id"] != line_id]
+                if show_bloch_points:
+                    center = points[0].copy()
+                    radial = center[:2] - np.array([shape[1] / 2, shape[0] / 2])
+                    radial_norm = np.linalg.norm(radial)
+                    if radial_norm > 1e-12:
+                        center[:2] += float(bloch_line_surface_offset) * radial / radial_norm
+                    point_meshes.append(pv.Sphere(radius=point_radius, center=center,
+                                                 theta_resolution=32, phi_resolution=24))
+                    point_ends.append({
+                        "line_id": line_id,
+                        "side": "single_layer",
+                        "layer": int(round(center[2])),
+                        "position": tuple(float(value) for value in center),
+                    })
+                continue
             smoothing_sigma = float(bloch_line_smoothing_sigma)
             if smoothing_sigma > 0 and len(points) > 2:
                 from scipy.ndimage import gaussian_filter1d
 
                 points[:, 0] = gaussian_filter1d(points[:, 0], smoothing_sigma, mode="nearest")
                 points[:, 1] = gaussian_filter1d(points[:, 1], smoothing_sigma, mode="nearest")
-            if len(points) == 1:
-                center = points[0].copy()
-                radial = center[:2] - np.array([shape[1] / 2, shape[0] / 2])
-                radial_norm = np.linalg.norm(radial)
-                if radial_norm > 1e-12:
-                    center[:2] += float(bloch_line_surface_offset) * radial / radial_norm
-                meshes.append(
-                    pv.Sphere(
-                        radius=float(bloch_line_radius),
-                        center=center,
-                        theta_resolution=24,
-                        phi_resolution=16,
-                    )
-                )
-                continue
+            points = _extend_bloch_line_to_voxel_faces(points)
+            if bloch_line_project_to_surface:
+                # Snap ends to the shell at their voxel face, preserving depth.
+                for endpoint in (0, -1):
+                    section = shell_surface.slice(normal=(0, 0, 1), origin=points[endpoint])
+                    if section.n_cells:
+                        _, closest = section.find_closest_cell(points[endpoint], return_closest_point=True)
+                        points[endpoint, :2] = np.asarray(closest)[:2]
             if np.allclose(points[0], points[-1]):
                 continue
-            if len(points) == 2:
-                curve = pv.Line(points[0], points[1], resolution=max(int(bloch_line_spline_points) - 1, 1))
-            else:
-                curve = pv.Spline(points, n_points=max(int(bloch_line_spline_points), len(points)))
+            curve = pv.Spline(points, n_points=max(int(bloch_line_spline_points), len(points), 4))
             centerline = np.asarray(curve.points, dtype=float).copy()
+            centerline[:, 2] = np.clip(centerline[:, 2], points[0, 2], points[-1, 2])
+            # Vertical end tangents give flat tube caps flush with voxel faces.
+            centerline[1, :2] = centerline[0, :2]
+            centerline[-2, :2] = centerline[-1, :2]
             radial = centerline[:, :2] - np.array([shape[1] / 2, shape[0] / 2])
             radial_norm = np.linalg.norm(radial, axis=1, keepdims=True)
             radial_unit = np.divide(
@@ -2228,11 +2522,19 @@ def render_domain_transition_3d(
             )
             centerline[:, :2] += float(bloch_line_surface_offset) * radial_unit
             meshes.append(elliptical_tube(centerline))
-        return meshes
+            for end in point_ends:
+                if end["line_id"] != line_id:
+                    continue
+                center = centerline[0 if end["side"] == "bottom" else -1].copy()
+                point_meshes.append(pv.Sphere(radius=point_radius, center=center,
+                                             theta_resolution=32, phi_resolution=24))
+                end["position"] = tuple(float(value) for value in center)
+        return meshes, point_meshes, point_ends
 
     prepared = []
     shared_axes_length = 1.0
-    for frame_index in selected:
+    for selected_id, frame_index in selections:
+        domain = domains_chron[selected_id]
         mask = _domain_core_mask(domain, frame_index)
         dw_mask = _domain_dw_mask(domain, frame_index)
         gamma_volume = _gamma_volume_from_contours(domain, frame_index, mask)
@@ -2261,7 +2563,7 @@ def render_domain_transition_3d(
             # triad identical across the montage.
             required_length = max(0.5 * spans[0], 0.5 * spans[1], spans[2], 1.0)
             shared_axes_length = max(shared_axes_length, float(domain_axes_scale) * required_length)
-        prepared.append((frame_index, mask, dw_mask, gamma_volume, recenter_shifts))
+        prepared.append((selected_id, frame_index, mask, dw_mask, gamma_volume, recenter_shifts))
 
     directions = np.eye(3)
     axis_lengths = shared_axes_length * np.array(
@@ -2296,8 +2598,9 @@ def render_domain_transition_3d(
         endpoints = origin[None, :] + directions * axis_lengths[:, None]
         negative_xy_endpoints = origin[None, :] - directions[:2] * axis_lengths[:2, None]
         camera_bounds = np.array(shell.bounds, dtype=float)
-        if show_domain_axes:
-            points = np.vstack((origin, endpoints, negative_xy_endpoints))
+        if framing_axes:
+            points = np.vstack((origin, endpoints[framing_indices],
+                                negative_xy_endpoints[[i for i in framing_indices if i < 2]]))
             camera_bounds[0::2] = np.minimum(camera_bounds[0::2], np.min(points, axis=0))
             camera_bounds[1::2] = np.maximum(camera_bounds[1::2], np.max(points, axis=0))
             camera_bounds[0::2] -= 0.12 * shared_axes_length
@@ -2330,26 +2633,29 @@ def render_domain_transition_3d(
 
     preview_specs = []
     preview_shells = []
-    for frame_index, mask, _, _, _ in prepared:
-        preview_mask = np.transpose(mask, (2, 0, 1)).astype(float)
+    for selected_id, frame_index, mask, _, _, _ in prepared:
+        preview_mask = np.pad(np.transpose(mask, (2, 0, 1)).astype(float),
+                              ((1, 1), (0, 0), (0, 0)), mode="edge")
         preview_grid = pv.ImageData(
             dimensions=preview_mask.shape[::-1],
             spacing=(1, 1, 1),
-            origin=(0.0, 0.0, 0.0),
+            origin=(0.0, 0.0, -1.0),
         )
         preview_grid.point_data["mask"] = preview_mask.flatten()
         preview_shell = smooth_shell_geometry(
             preview_grid.contour(isosurfaces=[0.5], scalars="mask")
+        ).clip(normal=(0, 0, 1), origin=(0, 0, -0.5), invert=False).clip(
+            normal=(0, 0, 1), origin=(0, 0, shape[2] - 0.5), invert=True,
         )
         if preview_shell.n_points == 0:
-            raise ValueError(f"Domain {domain_id} frame index {frame_index} produced an empty contour mesh")
+            raise ValueError(f"Domain {selected_id} frame index {frame_index} produced an empty contour mesh")
         preview_shells.append(preview_shell)
         preview_specs.append(camera_spec(preview_shell))
 
     # The bubble geometry and zoom define one shared FOV. The triad is then
     # fitted into that fixed screen-space box, not the other way around.
     shared_parallel_scale = max(1.10 * spec[6] for spec in preview_specs) / float(zoom)
-    if auto_scale_domain_axes and show_domain_axes:
+    if auto_scale_domain_axes and framing_axes:
         vertical_limit = shared_parallel_scale * (1.0 - float(domain_axes_label_margin))
         horizontal_limit = vertical_limit * aspect
         multipliers = np.array([domain_axes_xy_scale, domain_axes_xy_scale, 1.0], dtype=float)
@@ -2368,7 +2674,8 @@ def render_domain_transition_3d(
             relative_origin = origin - bubble_focus
             origin_horizontal = float(relative_origin @ view_right)
             origin_vertical = float(relative_origin @ view_up)
-            for direction, multiplier in zip(directions[:2], multipliers[:2]):
+            for i in (i for i in framing_indices if i < 2):
+                direction, multiplier = directions[i], multipliers[i]
                 horizontal_slope = float(direction @ view_right) * multiplier
                 vertical_slope = float(direction @ view_up) * multiplier
                 for sign in (-1.0, 1.0):
@@ -2390,15 +2697,23 @@ def render_domain_transition_3d(
 
     screenshots = []
     metadata = []
-    for panel_index, (frame_index, mask, dw_mask, gamma_volume, recenter_shifts) in enumerate(prepared):
+    for panel_index, (selected_id, frame_index, mask, dw_mask, gamma_volume, recenter_shifts) in enumerate(prepared):
+        domain = domains_chron[selected_id]
+        frames = np.asarray(domain.frames, dtype=int)
+        types = list(domain.type)
 
         # Match tracker_movie.py's grid orientation and HSV rendering path.
-        mask_for_contour = np.transpose(mask, (2, 0, 1)).astype(float)
-        gamma_for_grid = np.transpose(gamma_volume, (2, 0, 1))
+        # Continue the end layers beyond their centers, then trim the open wall
+        # at voxel faces. Padding prevents the contour from ending half a voxel
+        # short of the physical simulation depth.
+        mask_for_contour = np.pad(np.transpose(mask, (2, 0, 1)).astype(float),
+                                  ((1, 1), (0, 0), (0, 0)), mode="edge")
+        gamma_for_grid = np.pad(np.transpose(gamma_volume, (2, 0, 1)),
+                               ((1, 1), (0, 0), (0, 0)), mode="edge")
         grid = pv.ImageData(
             dimensions=mask_for_contour.shape[::-1],
             spacing=(1, 1, 1),
-            origin=(0.0, 0.0, 0.0),
+            origin=(0.0, 0.0, -1.0),
         )
         grid.point_data["mask"] = mask_for_contour.flatten()
         grid.point_data["gamma"] = gamma_for_grid.flatten()
@@ -2408,9 +2723,11 @@ def render_domain_transition_3d(
         grid.point_data["B"] = rgb[..., 2].reshape(-1)
         shell = smooth_shell_geometry(
             grid.contour(isosurfaces=[0.5], scalars="mask")
+        ).clip(normal=(0, 0, 1), origin=(0, 0, -0.5), invert=False).clip(
+            normal=(0, 0, 1), origin=(0, 0, shape[2] - 0.5), invert=True,
         ).sample(grid)
         if shell.n_points == 0:
-            raise ValueError(f"Domain {domain_id} frame index {frame_index} produced an empty contour mesh")
+            raise ValueError(f"Domain {selected_id} frame index {frame_index} produced an empty contour mesh")
         shell.point_data["colors"] = np.c_[shell["R"], shell["G"], shell["B"]]
         (
             bubble_focus,
@@ -2440,7 +2757,9 @@ def render_domain_transition_3d(
                 (origin + np.array([0.0, 0.0, 0.5 * z_length]),
                  (1, 0, 0), z_length, 2 * y_length),
             )
-            for center, normal, size_i, size_j in plane_specs:
+            for name, (center, normal, size_i, size_j) in zip(("xy", "xz", "yz"), plane_specs):
+                if name not in plane_names:
+                    continue
                 if reference_grid_spacing is not None and float(reference_grid_spacing) > 0:
                     resolution_i = max(int(round(float(size_i) / float(reference_grid_spacing))), 1)
                     resolution_j = max(int(round(float(size_j) / float(reference_grid_spacing))), 1)
@@ -2517,14 +2836,10 @@ def render_domain_transition_3d(
                             lighting=bool(magnetization_arrow_lighting),
                             reset_camera=False,
                         )
-        for bloch_line_mesh in bloch_line_meshes(frame_index, recenter_shifts, shell):
-            plotter.add_mesh(
-                bloch_line_mesh,
-                color=bloch_line_color,
-                opacity=float(bloch_line_opacity),
-                lighting=False,
-                reset_camera=False,
-            )
+        line_meshes, point_meshes, point_ends = bloch_line_meshes(
+            frame_index, recenter_shifts, shell, gamma_volume,
+        )
+
         if show_domain_axes:
             reference_length = max(float(np.min(axis_lengths)), np.finfo(float).eps)
             common_shaft_radius = float(domain_axes_shaft_radius) * reference_length
@@ -2532,6 +2847,8 @@ def render_domain_transition_3d(
             for axis_index, (direction, length, color) in enumerate(
                 zip(directions, axis_lengths, ("#C44E52", "#55A868", "#4C72B0"))
             ):
+                if axis_index not in axis_indices:
+                    continue
                 arrow_directions = (direction, -direction) if axis_index < 2 else (direction,)
                 for arrow_direction in arrow_directions:
                     arrow = pv.Arrow(
@@ -2549,8 +2866,8 @@ def render_domain_transition_3d(
                         reset_camera=False,
                     )
             plotter.add_point_labels(
-                endpoints,
-                ["x", "y", "z"],
+                endpoints[axis_indices],
+                list(axis_names),
                 font_size=domain_axes_font_size,
                 text_color="black",
                 show_points=False,
@@ -2602,18 +2919,142 @@ def render_domain_transition_3d(
         plotter.camera.up = view_up
         plotter.camera.parallel_scale = parallel_scale
         plotter.reset_camera_clipping_range()
-        screenshots.append(plotter.screenshot(return_img=True, transparent_background=transparent_background))
+        screenshot = plotter.screenshot(return_img=True, transparent_background=transparent_background)
+        if line_meshes or point_meshes:
+            _, shell_depth = _render_bloch_pass(
+                plotter.camera, [shell], window_size=window_size, color="#808080",
+            )
+            line_image, line_depth = _render_bloch_pass(
+                plotter.camera, line_meshes, window_size=window_size, color=bloch_line_color,
+            )
+            point_image, point_depth = _render_bloch_pass(
+                plotter.camera, point_meshes, window_size=window_size, color="white",
+                outline_width=bloch_point_outline_width if bloch_point_outline else None,
+            )
+            screenshot = _composite_bloch_visibility(
+                screenshot, shell_depth, line_image, line_depth, point_image, point_depth,
+                hidden_opacity=float(bloch_hidden_opacity), line_opacity=float(bloch_line_opacity),
+            )
+        screenshots.append(screenshot)
         plotter.close()
         metadata.append({
+            "domain_id": selected_id,
             "frame_index": int(frame_index),
             "frame": int(frames[frame_index]),
             "type": int(types[frame_index]),
             "camera_parallel_scale": float(parallel_scale),
             "axis_lengths": tuple(float(value) for value in axis_lengths),
+            "bloch_points": point_ends,
         })
     if crop_white_space:
         screenshots = _crop_shared_white_margin(screenshots, padding_fraction=float(crop_padding))
     return screenshots, metadata
+
+
+def _bubble_montage_axes(fig, subplot_spec, count):
+    """Use the transition figure's top-row spacing for bubble montages."""
+    grid = subplot_spec.subgridspec(1, count)
+    return [fig.add_subplot(grid[0, i]) for i in range(count)]
+
+
+def _bubble_montage_colorbar(fig, axes, cmap="hsv"):
+    """Attach the same helicity colorbar to Figure 1 and the transition row."""
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.colors import Normalize
+
+    scalar_mappable = ScalarMappable(norm=Normalize(-np.pi, np.pi), cmap=cmap)
+    scalar_mappable.set_array([])
+    colorbar = fig.colorbar(
+        scalar_mappable, ax=axes, orientation="horizontal", location="bottom",
+        fraction=0.07, pad=0.04, aspect=40,
+        ticks=[-np.pi, -np.pi / 2, 0, np.pi / 2, np.pi],
+    )
+    colorbar.set_ticklabels([r"$-\pi$", r"$-\pi/2$", "0", r"$\pi/2$", r"$\pi$"])
+    colorbar.set_label(r"Helicity, $\gamma$ (rad)")
+    return colorbar
+
+
+def make_figure1(
+    domains_chron,
+    *,
+    selections=None,
+    domain_frames=None,
+    ovf_directory=None,
+    render_kwargs=None,
+    figsize=(PRB_DOUBLE_COLUMN, 3.0),
+    dpi=600,
+    show_colorbar=True,
+):
+    """Three representative bubbles using the transition montage's top row.
+
+    Defaults reproduce the four-state montage settings in plot_chron.ipynb,
+    with Type-I/II/III representatives substituted and the summary row omitted.
+    Selection pairs are (domain ID, chronology index), not absolute frames.
+    ``render_kwargs`` overrides the shared renderer's options. No Figure-1-only
+    camera, reference-frame scaling, mesh scaling, or cropping is applied.
+    Returns (fig, axes), including structures, render_metadata, and colorbar.
+    """
+    if selections is not None and domain_frames is not None:
+        raise ValueError("Supply selections or domain_frames, not both")
+    if domain_frames is None:
+        selections = ({"type-I": (23, 8), "type-II": (55, 17), "type-III": (75, 24)}
+                      if selections is None else selections)
+        domain_frames = tuple(selections[name] for name in ("type-I", "type-II", "type-III"))
+    domain_frames = tuple(domain_frames)
+    if len(domain_frames) != 3:
+        raise ValueError("Figure 1 requires three domain/frame pairs in Type-I/II/III order")
+    for expected_type, (domain_id, frame_index) in enumerate(domain_frames, start=1):
+        domain = domains_chron[domain_id]
+        if frame_index < 0 or frame_index >= len(domain.frames):
+            raise IndexError(f"Chronology index {frame_index} is outside domain {domain_id}")
+        if domain.type[frame_index] != expected_type:
+            raise ValueError(f"Domain {domain_id} at chronology index {frame_index} is not Type {expected_type}")
+
+    # These are the rendering overrides of the four-state notebook montage.
+    # Everything else uses the same renderer defaults as make_figure6.
+    options = dict(
+        azimuth=-135, elevation=20, zoom=1,
+        domain_axes_font_size=50, domain_axes_view_fraction=0.95,
+        domain_axes_label_margin=0.05, reference_plane_opacity=0.035,
+        reference_grid_opacity=0.80, reference_grid_resolution=8,
+        reference_plane_scale=1.0, surface_smoothing_iterations=20,
+        surface_smoothing_pass_band=0.05, bloch_line_radius=0.75,
+        bloch_line_opacity=1, bloch_line_radial_aspect=2,
+        bloch_line_surface_offset=0.0, bloch_line_smoothing_sigma=3.0,
+        bloch_point_outline_width=4.0, bloch_hidden_opacity=0.5,
+        ovf_directory=ovf_directory, show_magnetization_arrows=True,
+        magnetization_arrow_count=256, magnetization_arrow_length=5.0,
+        magnetization_arrow_shaft_radius=0.035, magnetization_arrow_tip_radius=0.10,
+        magnetization_arrow_tip_length=0.25, magnetization_arrow_color="black",
+        magnetization_arrow_opacity=0.45, magnetization_arrow_surface_offset=0.6,
+        magnetization_arrow_lighting=False, magnetization_arrow_snap_to_shell=True,
+        magnetization_arrow_dw_to_ovf_axes=(1, 0, 2),
+        magnetization_arrow_dw_to_pyvista_axes=(1, 0, 2),
+        magnetization_arrow_vector_to_pyvista_axes=(0, 1, 2),
+    )
+    options.update({} if render_kwargs is None else render_kwargs)
+    if any(name in options for name in ("frame_indices", "state_sequence", "domain_frames")):
+        raise ValueError("Use selections or domain_frames to select Figure 1 states")
+    options["show_scalar_bar"] = False
+    screenshots, metadata = render_domain_transition_3d(
+        domains_chron, domain_frames[0][0], domain_frames=domain_frames, **options,
+    )
+    with plt.rc_context(PRB_RCPARAMS):
+        fig = plt.figure(figsize=figsize, dpi=dpi, constrained_layout=True)
+        grid = fig.add_gridspec(1, 1)
+        panels = _bubble_montage_axes(fig, grid[0], 3)
+        for panel, (ax, image, title) in enumerate(zip(
+            panels, screenshots, ("Type I", "Type II", "Type III"),
+        )):
+            ax.imshow(image)
+            ax.axis("off")
+            ax.set_title(title)
+            ax.text(0.02, 0.97, f"({chr(97 + panel)})", transform=ax.transAxes,
+                    va="top", ha="left", fontweight="bold", zorder=1000, fontsize=10)
+        colorbar = (_bubble_montage_colorbar(fig, panels, options.get("cmap", "hsv"))
+                    if show_colorbar else None)
+    return fig, {"structures": np.asarray(panels), "render_metadata": metadata,
+                 "colorbar": colorbar}
 
 
 # TODO(refactor): Replace the very large forwarded option list with panel and
@@ -2662,13 +3103,18 @@ def make_figure6(
     reference_plane_color="#B8BDC5",
     show_bloch_lines=True,
     bloch_line_color="black",
-    bloch_line_opacity=0.55,
+    bloch_line_opacity=1.0,
     bloch_line_radius=0.45,
     bloch_line_surface_offset=0.0,
     bloch_line_radial_aspect=2.0,
     bloch_line_project_to_surface=True,
     bloch_line_smoothing_sigma=1.0,
     bloch_line_spline_points=80,
+    show_bloch_points=True,
+    bloch_point_radius=None,
+    bloch_point_outline=True,
+    bloch_point_outline_width=1.5,
+    bloch_hidden_opacity=0.25,
     surface_smoothing_iterations=20,
     surface_smoothing_pass_band=0.1,
     surface_boundary_smoothing=False,
@@ -2709,7 +3155,7 @@ def make_figure6(
     bl_extent_highlight_fill_alpha=None,
     bl_extent_background_fill_alpha_scale=0.3,
     bl_extent_highlight_fill_alpha_scale=1.5,
-    bl_extent_highlight_zorder=0,
+    bl_extent_highlight_zorder=None,
     bl_extent_marker_alpha=0.9,
     bl_extent_marker_size=10,
     bl_delta_legend=True,
@@ -2729,6 +3175,9 @@ def make_figure6(
     panel titles use the same time origin as the summary plots. Time labels use
     fixed decimal places by default; set ``montage_time_decimals=None`` to use
     ``montage_time_sigfigs`` formatting instead.
+    For domain 75 at simulation frame 148, the PyVista panel limits BLs to
+    layer 12 to exclude the misclassified layer-13 continuation. Chronology
+    data and summary plots retain their original values.
     """
 
     render_kwargs = {} if render_kwargs is None else dict(render_kwargs)
@@ -2769,6 +3218,16 @@ def make_figure6(
     render_kwargs.setdefault("bloch_line_project_to_surface", bloch_line_project_to_surface)
     render_kwargs.setdefault("bloch_line_smoothing_sigma", bloch_line_smoothing_sigma)
     render_kwargs.setdefault("bloch_line_spline_points", bloch_line_spline_points)
+    if domain_id == 75:
+        # Figure-specific correction for the layer-13 in/out label switch.
+        layer_limits = dict(render_kwargs.get("bloch_line_layer_limits") or {})
+        layer_limits.setdefault(148, (12, 12))
+        render_kwargs["bloch_line_layer_limits"] = layer_limits
+    render_kwargs.setdefault("show_bloch_points", show_bloch_points)
+    render_kwargs.setdefault("bloch_point_radius", bloch_point_radius)
+    render_kwargs.setdefault("bloch_point_outline", bloch_point_outline)
+    render_kwargs.setdefault("bloch_point_outline_width", bloch_point_outline_width)
+    render_kwargs.setdefault("bloch_hidden_opacity", bloch_hidden_opacity)
     render_kwargs.setdefault("surface_smoothing_iterations", surface_smoothing_iterations)
     render_kwargs.setdefault("surface_smoothing_pass_band", surface_smoothing_pass_band)
     render_kwargs.setdefault("surface_boundary_smoothing", surface_boundary_smoothing)
@@ -2801,9 +3260,8 @@ def make_figure6(
 
     fig = plt.figure(figsize=figsize, dpi=dpi, constrained_layout=True)
     gs = fig.add_gridspec(2, 1, height_ratios=(1.1, 1.0))
-    structure_grid = gs[0].subgridspec(1, n_structures)
     trace_grid = gs[1].subgridspec(1, 2)
-    render_axes = [fig.add_subplot(structure_grid[0, i]) for i in range(n_structures)]
+    render_axes = _bubble_montage_axes(fig, gs[0], n_structures)
     orientation_ax = fig.add_subplot(trace_grid[0, 0])
     height_ax = fig.add_subplot(trace_grid[0, 1])
     state_names = {1: "Type I", 2: "Type II", 3: "Type III", 0: "Partial depth"}
@@ -2851,25 +3309,8 @@ def make_figure6(
             fontweight="bold", zorder=1000,
         )
 
-    colorbar = None
-    if show_colorbar:
-        from matplotlib.cm import ScalarMappable
-        from matplotlib.colors import Normalize
-
-        scalar_mappable = ScalarMappable(norm=Normalize(-np.pi, np.pi), cmap="hsv")
-        scalar_mappable.set_array([])
-        colorbar = fig.colorbar(
-            scalar_mappable,
-            ax=render_axes,
-            orientation="horizontal",
-            location="bottom",
-            fraction=0.07,
-            pad=0.04,
-            aspect=40,
-            ticks=[-np.pi, -np.pi / 2, 0, np.pi / 2, np.pi],
-        )
-        colorbar.set_ticklabels([r"$-\pi$", r"$-\pi/2$", "0", r"$\pi/2$", r"$\pi$"])
-        colorbar.set_label(r"Helicity, $\gamma$ (rad)")
+    colorbar = (_bubble_montage_colorbar(fig, render_axes)
+                if show_colorbar else None)
 
     plot_bl_height_over_time(
         height_ax,
@@ -2962,6 +3403,8 @@ def make_figure7(
     z_step_nm=3.2,
     sII=10,
     sIII=10,
+    lwII=1.2,
+    lwIII=1.2,
     aII=0.5,
     aIII=0.25,
     legend_panel=2,
@@ -2993,6 +3436,9 @@ def make_figure7(
     ``10^{-19} J``. Set ``share_energy_ylim=True`` to force the three panels to
     use the same y limits after scaling. Set ``orientation="horizontal"`` for
     a one-row, PRB double-column figure.
+    ``lwII`` and ``lwIII`` set line widths in points for Type-II-only domains
+    and domains that pass through Type III, respectively; ``sII`` and ``sIII``
+    independently control scatter marker areas.
     """
 
     orientation = str(orientation).lower()
@@ -3057,6 +3503,8 @@ def make_figure7(
             legend=False,
             sII=sII,
             sIII=sIII,
+            lwII=lwII,
+            lwIII=lwIII,
             aII=aII,
             aIII=aIII,
             transition=transition,
@@ -3089,6 +3537,8 @@ def make_figure7(
                     "loc": legend_loc,
                     "frameon": True,
                     "fontsize": 7,
+                    "title": "Bubble type transitions",
+                    "title_fontsize": 7,
                 }
                 if legend_bbox_to_anchor is not None:
                     legend_kwargs["bbox_to_anchor"] = legend_bbox_to_anchor

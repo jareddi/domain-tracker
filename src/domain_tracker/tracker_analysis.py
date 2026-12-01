@@ -1480,7 +1480,7 @@ def plot_energy_ratio_vs_z(ax, domains_chron, stats, Enum='Zeeman', Edenom='dema
                            transition=False, frame_offset=0, skip_list=[],
                            skipII=True, allcolors=False, avg_std=False, z_step_nm=3.2,
                            sII=5, sIII=1, aII = 0.5, aIII = 0.1, legend=False,
-                           y_scale=None, y_unit_label=None):
+                           y_scale=None, y_unit_label=None, lwII=1.2, lwIII=1.2):
     """
     Plot the relative strength of Enum to Edenom energy vs z, categorized by final domain type.
 
@@ -1491,6 +1491,9 @@ def plot_energy_ratio_vs_z(ax, domains_chron, stats, Enum='Zeeman', Edenom='dema
     1) Ends as Type-II (green)
     2) Ends as Type-I, γ < 0 (blue)
     3) Ends as Type-I, γ > 0 (red)
+
+    ``lwII`` and ``lwIII`` control line widths in points for Type-II-only
+    domains and domains that pass through Type III, including mean curves.
     """
 
     ratios_II = []
@@ -1572,38 +1575,38 @@ def plot_energy_ratio_vs_z(ax, domains_chron, stats, Enum='Zeeman', Edenom='dema
     # Plot (PRB style)
     if avg_std:
         if mean_II_always is not None:
-            ax.plot(z_step_nm*np.arange(Nz), mean_II_always, color=COLOR_II, lw=1.2, label='II')
+            ax.plot(z_step_nm*np.arange(Nz), mean_II_always, color=COLOR_II, lw=lwII, label='II')
             ax.fill_between(z_step_nm*np.arange(Nz), mean_II_always - std_II_always, mean_II_always + std_II_always, color=COLOR_II, alpha=0.2)
         if mean_II is not None:
-            ax.plot(z_step_nm*np.arange(Nz), mean_II, color=COLOR_II_III_II, lw=1.2, label='II→III→II')
+            ax.plot(z_step_nm*np.arange(Nz), mean_II, color=COLOR_II_III_II, lw=lwIII, label='II→III→II')
             ax.fill_between(z_step_nm*np.arange(Nz), mean_II - std_II, mean_II + std_II, color=COLOR_II_III_II, alpha=0.2)
         if mean_I_CW is not None:
-            ax.plot(z_step_nm*np.arange(Nz), mean_I_CW, color=COLOR_I_CW, lw=1.2, label='II→III→I, CW')
+            ax.plot(z_step_nm*np.arange(Nz), mean_I_CW, color=COLOR_I_CW, lw=lwIII, label='II→III→I, CW')
             ax.fill_between(z_step_nm*np.arange(Nz), mean_I_CW - std_I_CW, mean_I_CW + std_I_CW, color=COLOR_I_CW, alpha=0.2)
         if mean_I_CCW is not None:
-            ax.plot(z_step_nm*np.arange(Nz), mean_I_CCW, color=COLOR_I_CCW, lw=1.2, label='II→III→I, CCW')
+            ax.plot(z_step_nm*np.arange(Nz), mean_I_CCW, color=COLOR_I_CCW, lw=lwIII, label='II→III→I, CCW')
             ax.fill_between(z_step_nm*np.arange(Nz), mean_I_CCW - std_I_CCW, mean_I_CCW + std_I_CCW, color=COLOR_I_CCW, alpha=0.2)
     else:
         ax.scatter([], [], color=COLOR_II, s=sII, marker='s', label='II', alpha=1)
         ax.scatter([], [], color=COLOR_II_III_II, s=sIII, label='II→III→II', alpha=1)
         for ratio in ratios_II_always:
-            ax.plot(z_step_nm*np.arange(Nz), ratio, color=COLOR_II, lw=1.2, alpha=aII, zorder=98)
+            ax.plot(z_step_nm*np.arange(Nz), ratio, color=COLOR_II, lw=lwII, alpha=aII, zorder=98)
             ax.scatter(z_step_nm*np.arange(Nz), ratio, color=COLOR_II, s=sII, marker='s', alpha=aII, zorder=99)
         if allcolors:
             ax.scatter([], [], color=COLOR_I_CW, s=sIII, label='II→III→I, CW', alpha=1)
             ax.scatter([], [], color=COLOR_I_CCW, s=sIII, label='II→III→I, CCW', alpha=1)
             for ratio in ratios_II:
-                ax.plot(z_step_nm*np.arange(Nz), ratio, color=COLOR_II_III_II, lw=1.2, alpha=aIII)
+                ax.plot(z_step_nm*np.arange(Nz), ratio, color=COLOR_II_III_II, lw=lwIII, alpha=aIII)
                 ax.scatter(z_step_nm*np.arange(Nz), ratio, color=COLOR_II_III_II, s=sIII, alpha=aIII)
             for ratio in ratios_I_CW:
-                ax.plot(z_step_nm*np.arange(Nz), ratio, color=COLOR_I_CW, lw=1.2, alpha=aIII)
+                ax.plot(z_step_nm*np.arange(Nz), ratio, color=COLOR_I_CW, lw=lwIII, alpha=aIII)
                 ax.scatter(z_step_nm*np.arange(Nz), ratio, color=COLOR_I_CW, s=sIII, alpha=aIII)
             for ratio in ratios_I_CCW:
-                ax.plot(z_step_nm*np.arange(Nz), ratio, color=COLOR_I_CCW, lw=1.2, alpha=aIII)
+                ax.plot(z_step_nm*np.arange(Nz), ratio, color=COLOR_I_CCW, lw=lwIII, alpha=aIII)
                 ax.scatter(z_step_nm*np.arange(Nz), ratio, color=COLOR_I_CCW, s=sIII, alpha=aIII)
         else:
             for ratio in ratios_III_ever:
-                ax.plot(z_step_nm*np.arange(Nz), ratio, color=COLOR_II_III_II, lw=1.2, alpha=aIII)
+                ax.plot(z_step_nm*np.arange(Nz), ratio, color=COLOR_II_III_II, lw=lwIII, alpha=aIII)
                 ax.scatter(z_step_nm*np.arange(Nz), ratio, color=COLOR_II_III_II, s=sIII, alpha=aIII)
 
     ax.set_xlabel("z (nm)", fontsize=8)
