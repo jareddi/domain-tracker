@@ -43,6 +43,10 @@ Pass filenames as `pathlib.Path` objects. When energy processing is enabled,
 corresponding energy-density files must have compatible indexed filenames
 and field names.
 
+## Recreating results
+
+To recreate figures 1, 5, 6, 7 from the mixed topology bubbles paper you must first unzip the .h5 file found in the /data directory. Then you can run /notebooks/plot_chron.ipynb.
+
 ## Quick start
 
 The basic workflow is detection → tracking → chronology assembly →
